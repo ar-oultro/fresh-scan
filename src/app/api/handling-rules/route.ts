@@ -9,6 +9,7 @@ const ruleSchema = z.object({
   color: z.string().default("#f59e0b"),
   description: z.string().optional().nullable(),
   isActive: z.boolean().optional().default(true),
+  customData: z.record(z.string(), z.unknown()).optional(),
 });
 
 export async function GET() {
@@ -33,11 +34,13 @@ export async function POST(req: Request) {
         { status: 400 }
       );
     }
+    const { customData, ...rest } = parsed.data;
     const item = await prisma.handlingRule.create({
       data: {
-        ...parsed.data,
-        supplierName: parsed.data.supplierName?.trim() || null,
-        description: parsed.data.description?.trim() || null,
+        ...rest,
+        supplierName: rest.supplierName?.trim() || null,
+        description: rest.description?.trim() || null,
+        customData: (customData ?? {}) as object,
       },
     });
     return NextResponse.json({ item }, { status: 201 });

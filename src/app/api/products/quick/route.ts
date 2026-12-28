@@ -6,6 +6,7 @@ const quickCreateSchema = z.object({
   barcode: z.string().min(1, "Thiếu mã vạch"),
   name: z.string().min(1, "Thiếu tên sản phẩm"),
   internalCode: z.string().optional().nullable(),
+  supplierId: z.string().optional().nullable(),
   supplierName: z.string().optional().nullable(),
   alertDaysBefore: z.coerce.number().int().min(0).default(7),
   defaultHandlingRuleId: z.string().optional().nullable(),
@@ -31,13 +32,18 @@ export async function POST(req: Request) {
     }
 
     const data = parsed.data;
+    const sup = data.supplierId
+      ? await prisma.supplier.findUnique({ where: { id: data.supplierId } })
+      : null;
+
     const product = await prisma.product.create({
       data: {
         barcode: data.barcode.trim(),
         name: data.name.trim(),
         internalCode: data.internalCode?.trim() || null,
-        supplierName: data.supplierName?.trim() || null,
-        alertDaysBefore: data.alertDaysBefore,
+        supplierId: sup?.id ?? null,
+        supplierName: sup?.name ?? (data.supplierName?.trim() || null),
+        alertDaysBefore: data.alertDaysBefore ?? sup?.alertDaysBefore ?? 7,
         defaultHandlingRuleId: data.defaultHandlingRuleId || null,
         customData: (data.customData ?? {}) as object,
         ...(data.initialBatch
@@ -56,6 +62,7 @@ export async function POST(req: Request) {
           : {}),
       },
       include: {
+        supplier: true,
         defaultHandlingRule: true,
         batches: {
           where: { status: "ACTIVE" },

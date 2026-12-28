@@ -7,8 +7,9 @@ const createPendingSchema = z.object({
   handlingRuleId: z.string().optional().nullable(),
   quantity: z.coerce.number().int().min(1),
   expDate: z.string().min(1, "Thiếu HSD"),
-  status: z.enum(["PENDING", "IN_PROGRESS", "COMPLETED", "DISCARDED"]).default("PENDING"),
+  status: z.string().min(1).default("PENDING"),
   note: z.string().optional().nullable(),
+  customData: z.record(z.string(), z.unknown()).optional(),
 });
 
 export async function GET(req: Request) {
@@ -19,7 +20,16 @@ export async function GET(req: Request) {
     const items = await prisma.pendingItem.findMany({
       where: status && status !== "ALL" ? { status } : undefined,
       include: {
-        product: { select: { id: true, barcode: true, name: true, internalCode: true } },
+        product: {
+          select: {
+            id: true,
+            barcode: true,
+            name: true,
+            internalCode: true,
+            alertDaysBefore: true,
+            supplier: true,
+          },
+        },
         handlingRule: true,
       },
       orderBy: [{ expDate: "asc" }, { pulledAt: "desc" }],
@@ -48,9 +58,19 @@ export async function POST(req: Request) {
         expDate: new Date(parsed.data.expDate),
         status: parsed.data.status,
         note: parsed.data.note?.trim() || null,
+        customData: (parsed.data.customData ?? {}) as object,
       },
       include: {
-        product: { select: { id: true, barcode: true, name: true, internalCode: true } },
+        product: {
+          select: {
+            id: true,
+            barcode: true,
+            name: true,
+            internalCode: true,
+            alertDaysBefore: true,
+            supplier: true,
+          },
+        },
         handlingRule: true,
       },
     });

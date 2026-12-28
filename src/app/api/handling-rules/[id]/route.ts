@@ -9,6 +9,7 @@ const updateSchema = z.object({
   color: z.string().optional(),
   description: z.string().optional().nullable(),
   isActive: z.boolean().optional(),
+  customData: z.record(z.string(), z.unknown()).optional(),
 });
 
 export async function PATCH(
@@ -21,9 +22,13 @@ export async function PATCH(
     if (!parsed.success) {
       return NextResponse.json({ error: "Dữ liệu không hợp lệ" }, { status: 400 });
     }
+    const { customData, ...rest } = parsed.data;
     const item = await prisma.handlingRule.update({
       where: { id },
-      data: parsed.data,
+      data: {
+        ...rest,
+        ...(customData ? { customData: customData as object } : {}),
+      },
     });
     return NextResponse.json({ item });
   } catch (error) {

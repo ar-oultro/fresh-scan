@@ -6,6 +6,7 @@ const updateProductSchema = z.object({
   barcode: z.string().min(1).optional(),
   internalCode: z.string().optional().nullable(),
   name: z.string().min(1).optional(),
+  supplierId: z.string().optional().nullable(),
   supplierName: z.string().optional().nullable(),
   alertDaysBefore: z.coerce.number().int().min(0).optional(),
   defaultHandlingRuleId: z.string().optional().nullable(),
@@ -22,14 +23,28 @@ export async function PATCH(
     if (!parsed.success) {
       return NextResponse.json({ error: "Dữ liệu không hợp lệ" }, { status: 400 });
     }
-    const { customData, ...rest } = parsed.data;
+    const { customData, supplierId, ...rest } = parsed.data;
+    const sup =
+      supplierId !== undefined
+        ? supplierId
+          ? await prisma.supplier.findUnique({ where: { id: supplierId } })
+          : null
+        : undefined;
+
     const item = await prisma.product.update({
       where: { id },
       data: {
         ...rest,
+        ...(supplierId !== undefined
+          ? {
+              supplierId: sup?.id ?? null,
+              ...(sup ? { supplierName: sup.name } : {}),
+            }
+          : {}),
         ...(customData ? { customData: customData as object } : {}),
       },
       include: {
+        supplier: true,
         defaultHandlingRule: true,
         batches: { where: { status: "ACTIVE" }, orderBy: { expDate: "asc" } },
       },

@@ -11,6 +11,7 @@ const createUserSchema = z.object({
   isAdmin: z.boolean().default(false),
   isActive: z.boolean().default(true),
   permissions: z.record(z.string(), z.boolean()).optional(),
+  customData: z.record(z.string(), z.unknown()).optional(),
 });
 
 export async function GET() {
@@ -24,6 +25,7 @@ export async function GET() {
         isAdmin: true,
         isActive: true,
         permissions: true,
+        customData: true,
         createdAt: true,
       },
       orderBy: { createdAt: "desc" },
@@ -49,11 +51,12 @@ export async function POST(req: Request) {
       data: {
         username: d.username.trim().toLowerCase(),
         fullName: d.fullName.trim(),
-        passwordHash: d.password, // MVP nội bộ chưa bật bảo mật nâng cao
+        passwordHash: d.password,
         roleLabel: d.roleLabel.trim(),
         isAdmin: d.isAdmin,
         isActive: d.isActive,
         permissions: (d.permissions ?? DEFAULT_STAFF_PERMISSIONS) as object,
+        customData: (d.customData ?? {}) as object,
       },
       select: {
         id: true,
@@ -63,6 +66,7 @@ export async function POST(req: Request) {
         isAdmin: true,
         isActive: true,
         permissions: true,
+        customData: true,
         createdAt: true,
       },
     });

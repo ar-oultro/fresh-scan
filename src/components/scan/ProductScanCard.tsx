@@ -8,6 +8,7 @@ import {
   Plus,
 } from "lucide-react";
 import {
+  calcAlertDateInfo,
   cn,
   daysUntilExpiry,
   formatDate,
@@ -120,6 +121,7 @@ export function ProductScanCard({
   };
 
   const totalQty = product.batches.reduce((sum, b) => sum + b.quantity, 0);
+  const effectiveAlertDays = product.supplier?.alertDaysBefore ?? product.alertDaysBefore;
 
   return (
     <div className="space-y-4">
@@ -140,7 +142,7 @@ export function ProductScanCard({
             <h2 className="text-xl font-bold text-slate-900 mt-2">{product.name}</h2>
             <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-slate-500 mt-1">
               <span>Mã nội bộ: <strong className="text-slate-700">{product.internalCode || "—"}</strong></span>
-              <span>Báo date trước: <strong className="text-slate-700">{product.alertDaysBefore} ngày</strong></span>
+              <span>Báo date trước: <strong className="text-slate-700">{effectiveAlertDays} ngày</strong></span>
               <span>Tổng tồn: <strong className="text-sky-700">{totalQty}</strong></span>
             </div>
           </div>
@@ -169,8 +171,22 @@ export function ProductScanCard({
           <div className="bg-slate-50 rounded-xl p-2.5">
             <div className="text-slate-400">Nhà cung cấp</div>
             <div className="font-semibold text-slate-800 mt-0.5">
-              {product.supplierName || "—"}
+              {product.supplier?.name || product.supplierName || "—"}
             </div>
+            {product.supplier && (
+              <div className="mt-1">
+                <span
+                  className={cn(
+                    "px-2 py-0.5 rounded-full text-[11px] font-semibold",
+                    product.supplier.supportsReturn
+                      ? "bg-emerald-100 text-emerald-800"
+                      : "bg-red-100 text-red-700"
+                  )}
+                >
+                  {product.supplier.supportsReturn ? "Có hỗ trợ hàng" : "Không hỗ trợ hàng"}
+                </span>
+              </div>
+            )}
           </div>
           <div className="bg-slate-50 rounded-xl p-2.5">
             <div className="text-slate-400">Thời gian nhập</div>
@@ -280,7 +296,8 @@ export function ProductScanCard({
         ) : (
           product.batches.map((batch, index) => {
             const daysLeft = daysUntilExpiry(batch.expDate);
-            const badge = getExpiryBadge(daysLeft, product.alertDaysBefore);
+            const badge = getExpiryBadge(daysLeft, effectiveAlertDays);
+            const alertInfo = calcAlertDateInfo(batch.expDate, effectiveAlertDays);
             const isFefoTop = index === 0;
             const rule = batch.handlingRule ?? product.defaultHandlingRule;
 
@@ -305,6 +322,14 @@ export function ProductScanCard({
                   <div>
                     <div className="text-lg font-bold text-slate-900">
                       HSD: {formatDate(batch.expDate)}
+                    </div>
+                    <div
+                      className={cn(
+                        "text-xs font-semibold mt-0.5",
+                        alertInfo.urgent ? "text-red-600" : "text-sky-700"
+                      )}
+                    >
+                      Ngày cần báo date: {alertInfo.alertDateFormatted} ({alertInfo.statusText})
                     </div>
                     <div className="text-xs text-slate-500 flex flex-wrap gap-3 mt-0.5">
                       <span>NSX: {formatDate(batch.mfgDate)}</span>

@@ -13,25 +13,29 @@ export async function GET(
       return NextResponse.json({ error: "Mã vạch không hợp lệ" }, { status: 400 });
     }
 
-    const [product, customFields, handlingRules] = await Promise.all([
+    const [product, customFields, handlingRules, suppliers] = await Promise.all([
       prisma.product.findUnique({
         where: { barcode: cleanBarcode },
         include: {
+          supplier: true,
           defaultHandlingRule: true,
           batches: {
             where: { status: "ACTIVE" },
             include: { handlingRule: true },
-            orderBy: { expDate: "asc" }, // FEFO: HSD gần nhất lên đầu
+            orderBy: { expDate: "asc" },
           },
         },
       }),
       prisma.customField.findMany({
-        where: { showOnScan: true },
+        where: { scope: "PRODUCT", showOnScan: true },
         orderBy: { sortOrder: "asc" },
       }),
       prisma.handlingRule.findMany({
         where: { isActive: true },
         orderBy: { daysBeforeExpiry: "asc" },
+      }),
+      prisma.supplier.findMany({
+        orderBy: { name: "asc" },
       }),
     ]);
 
@@ -41,11 +45,12 @@ export async function GET(
       product,
       customFields,
       handlingRules,
+      suppliers,
     });
   } catch (error) {
     console.error("GET /api/scan/[barcode] error:", error);
     return NextResponse.json(
-      { error: "Không thể tra cứu mã vạch. Hãy kiểm tra kết nối Database (.env)." },
+      { error: "Không thể tra cứu mã vạch." },
       { status: 500 }
     );
   }

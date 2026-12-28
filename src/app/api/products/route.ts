@@ -6,6 +6,7 @@ const productSchema = z.object({
   barcode: z.string().min(1, "Thiếu mã vạch"),
   internalCode: z.string().optional().nullable(),
   name: z.string().min(1, "Thiếu tên sản phẩm"),
+  supplierId: z.string().optional().nullable(),
   supplierName: z.string().optional().nullable(),
   alertDaysBefore: z.coerce.number().int().min(0).default(7),
   defaultHandlingRuleId: z.string().optional().nullable(),
@@ -25,10 +26,12 @@ export async function GET(req: Request) {
               { name: { contains: q, mode: "insensitive" } },
               { internalCode: { contains: q, mode: "insensitive" } },
               { supplierName: { contains: q, mode: "insensitive" } },
+              { supplier: { name: { contains: q, mode: "insensitive" } } },
             ],
           }
         : undefined,
       include: {
+        supplier: true,
         defaultHandlingRule: true,
         batches: {
           where: { status: "ACTIVE" },
@@ -55,17 +58,22 @@ export async function POST(req: Request) {
       );
     }
     const d = parsed.data;
+    const sup = d.supplierId
+      ? await prisma.supplier.findUnique({ where: { id: d.supplierId } })
+      : null;
+
     const item = await prisma.product.create({
       data: {
         barcode: d.barcode.trim(),
         internalCode: d.internalCode?.trim() || null,
         name: d.name.trim(),
-        supplierName: d.supplierName?.trim() || null,
-        alertDaysBefore: d.alertDaysBefore,
+        supplierId: sup?.id ?? null,
+        supplierName: sup?.name ?? (d.supplierName?.trim() || null),
+        alertDaysBefore: d.alertDaysBefore ?? sup?.alertDaysBefore ?? 7,
         defaultHandlingRuleId: d.defaultHandlingRuleId || null,
         customData: (d.customData ?? {}) as object,
       },
-      include: { defaultHandlingRule: true, batches: true },
+      include: { supplier: true, defaultHandlingRule: true, batches: true },
     });
     return NextResponse.json({ item }, { status: 201 });
   } catch (error) {

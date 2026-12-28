@@ -4,6 +4,7 @@ import { prisma } from "@/lib/prisma";
 
 const updateSchema = z.object({
   label: z.string().min(1).optional(),
+  fieldType: z.enum(["TEXT", "NUMBER", "DATE", "SELECT"]).optional(),
   showOnScan: z.boolean().optional(),
   showInTable: z.boolean().optional(),
 });

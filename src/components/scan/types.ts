@@ -1,3 +1,12 @@
+export interface SupplierDto {
+  id: string;
+  name: string;
+  phone: string | null;
+  supportsReturn: boolean;
+  alertDaysBefore: number;
+  note: string | null;
+}
+
 export interface HandlingRuleDto {
   id: string;
   name: string;
@@ -25,7 +34,9 @@ export interface ProductScanDto {
   barcode: string;
   internalCode: string | null;
   name: string;
+  supplierId: string | null;
   supplierName: string | null;
+  supplier: SupplierDto | null;
   alertDaysBefore: number;
   defaultHandlingRuleId: string | null;
   defaultHandlingRule: HandlingRuleDto | null;
@@ -51,4 +62,5 @@ export interface ScanLookupResponse {
   product: ProductScanDto | null;
   customFields: CustomFieldDto[];
   handlingRules: HandlingRuleDto[];
+  suppliers: SupplierDto[];
 }

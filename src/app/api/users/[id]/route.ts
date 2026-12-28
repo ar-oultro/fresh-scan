@@ -8,6 +8,7 @@ const updateUserSchema = z.object({
   isAdmin: z.boolean().optional(),
   isActive: z.boolean().optional(),
   permissions: z.record(z.string(), z.boolean()).optional(),
+  customData: z.record(z.string(), z.unknown()).optional(),
 });
 
 export async function PATCH(
@@ -20,12 +21,13 @@ export async function PATCH(
     if (!parsed.success) {
       return NextResponse.json({ error: "Dữ liệu không hợp lệ" }, { status: 400 });
     }
-    const { permissions, ...rest } = parsed.data;
+    const { permissions, customData, ...rest } = parsed.data;
     const item = await prisma.user.update({
       where: { id },
       data: {
         ...rest,
         ...(permissions ? { permissions: permissions as object } : {}),
+        ...(customData ? { customData: customData as object } : {}),
       },
       select: {
         id: true,
@@ -35,6 +37,7 @@ export async function PATCH(
         isAdmin: true,
         isActive: true,
         permissions: true,
+        customData: true,
         createdAt: true,
       },
     });

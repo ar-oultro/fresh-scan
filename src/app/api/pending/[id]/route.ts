@@ -5,8 +5,10 @@ import { prisma } from "@/lib/prisma";
 const updatePendingSchema = z.object({
   handlingRuleId: z.string().optional().nullable(),
   quantity: z.coerce.number().int().min(1).optional(),
-  status: z.enum(["PENDING", "IN_PROGRESS", "COMPLETED", "DISCARDED"]).optional(),
+  expDate: z.string().optional(),
+  status: z.string().min(1).optional(),
   note: z.string().optional().nullable(),
+  customData: z.record(z.string(), z.unknown()).optional(),
 });
 
 export async function PATCH(
@@ -19,17 +21,30 @@ export async function PATCH(
     if (!parsed.success) {
       return NextResponse.json({ error: "Dữ liệu không hợp lệ" }, { status: 400 });
     }
-    const isResolved =
-      parsed.data.status === "COMPLETED" || parsed.data.status === "DISCARDED";
+    const { customData, expDate, ...rest } = parsed.data;
+    const statusRow = rest.status
+      ? await prisma.pendingStatus.findUnique({ where: { code: rest.status } })
+      : null;
 
     const item = await prisma.pendingItem.update({
       where: { id },
       data: {
-        ...parsed.data,
-        ...(parsed.data.status ? { resolvedAt: isResolved ? new Date() : null } : {}),
+        ...rest,
+        ...(expDate ? { expDate: new Date(expDate) } : {}),
+        ...(rest.status ? { resolvedAt: statusRow?.isResolved ? new Date() : null } : {}),
+        ...(customData ? { customData: customData as object } : {}),
       },
       include: {
-        product: { select: { id: true, barcode: true, name: true, internalCode: true } },
+        product: {
+          select: {
+            id: true,
+            barcode: true,
+            name: true,
+            internalCode: true,
+            alertDaysBefore: true,
+            supplier: true,
+          },
+        },
         handlingRule: true,
       },
     });

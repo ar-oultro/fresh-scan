@@ -1,7 +1,8 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { Plus, Shield, Trash2 } from "lucide-react";
+import { Columns3, Plus, Shield, Trash2 } from "lucide-react";
+import { CustomFieldsModal, type CustomFieldItem } from "@/components/products/CustomFieldsModal";
 import {
   DEFAULT_MANAGER_PERMISSIONS,
   DEFAULT_STAFF_PERMISSIONS,
@@ -19,27 +20,35 @@ interface UserItem {
   isAdmin: boolean;
   isActive: boolean;
   permissions: PermissionMap;
+  customData: Record<string, unknown>;
 }
 
 export default function UsersPage() {
   const [users, setUsers] = useState<UserItem[]>([]);
+  const [fields, setFields] = useState<CustomFieldItem[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [showCreate, setShowCreate] = useState(false);
+  const [showFieldsModal, setShowFieldsModal] = useState(false);
   const [form, setForm] = useState({
     username: "",
     fullName: "",
     roleLabel: "Nhân viên",
     isAdmin: false,
+    customData: {} as Record<string, string>,
   });
 
   const load = async () => {
-    const res = await fetch("/api/users");
-    const data = await res.json();
-    if (res.ok) {
-      const list: UserItem[] = data.items ?? [];
+    const [uRes, fRes] = await Promise.all([
+      fetch("/api/users"),
+      fetch("/api/custom-fields?scope=USER"),
+    ]);
+    const [uData, fData] = await Promise.all([uRes.json(), fRes.json()]);
+    if (uRes.ok) {
+      const list: UserItem[] = uData.items ?? [];
       setUsers(list);
       if (!selectedId && list.length > 0) setSelectedId(list[0].id);
     }
+    if (fRes.ok) setFields(fData.items ?? []);
   };
 
   useEffect(() => {
@@ -62,7 +71,7 @@ export default function UsersPage() {
     if (res.ok) {
       const data = await res.json();
       setShowCreate(false);
-      setForm({ username: "", fullName: "", roleLabel: "Nhân viên", isAdmin: false });
+      setForm({ username: "", fullName: "", roleLabel: "Nhân viên", isAdmin: false, customData: {} });
       await load();
       setSelectedId(data.item.id);
     }
@@ -80,6 +89,18 @@ export default function UsersPage() {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ permissions: nextPerms }),
+    });
+  };
+
+  const updateCustomField = async (user: UserItem, key: string, value: string) => {
+    const nextCustom = { ...(user.customData ?? {}), [key]: value };
+    setUsers((prev) =>
+      prev.map((u) => (u.id === user.id ? { ...u, customData: nextCustom } : u))
+    );
+    await fetch(`/api/users/${user.id}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ customData: nextCustom }),
     });
   };
 
@@ -110,14 +131,24 @@ export default function UsersPage() {
             Quản lý / Admin bật hoặc tắt từng quyền cụ thể cho từng tài khoản nội bộ
           </p>
         </div>
-        <button
-          type="button"
-          onClick={() => setShowCreate((v) => !v)}
-          className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-sky-600 hover:bg-sky-700 text-white text-sm font-semibold"
-        >
-          <Plus className="w-4 h-4" />
-          <span>Thêm tài khoản</span>
-        </button>
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setShowFieldsModal(true)}
+            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700"
+          >
+            <Columns3 className="w-4 h-4" />
+            <span>Sửa cột ({fields.length})</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setShowCreate((v) => !v)}
+            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-sky-600 hover:bg-sky-700 text-white text-xs font-semibold"
+          >
+            <Plus className="w-4 h-4" />
+            <span>Thêm tài khoản</span>
+          </button>
+        </div>
       </div>
 
       {showCreate && (
@@ -162,6 +193,22 @@ export default function UsersPage() {
               <option value="Quản lý">Quản lý</option>
             </select>
           </label>
+          {fields.map((f) => (
+            <label key={f.id} className="space-y-1">
+              <span className="text-xs font-medium text-sky-700">{f.label}</span>
+              <input
+                type={f.fieldType === "NUMBER" ? "number" : f.fieldType === "DATE" ? "date" : "text"}
+                value={form.customData[f.key] ?? ""}
+                onChange={(e) =>
+                  setForm({
+                    ...form,
+                    customData: { ...form.customData, [f.key]: e.target.value },
+                  })
+                }
+                className="w-full rounded-xl border border-sky-200 px-3 py-2 text-sm"
+              />
+            </label>
+          ))}
           <button
             type="submit"
             className="py-2 px-4 rounded-xl bg-sky-600 text-white text-sm font-semibold hover:bg-sky-700"
@@ -172,7 +219,6 @@ export default function UsersPage() {
       )}
 
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
-        {/* User List */}
         <div className="bg-white rounded-2xl border border-slate-200 divide-y divide-slate-100">
           {users.length === 0 ? (
             <div className="p-6 text-center text-sm text-slate-400">
@@ -185,7 +231,7 @@ export default function UsersPage() {
                 onClick={() => setSelectedId(u.id)}
                 className={cn(
                   "p-3.5 flex items-center justify-between cursor-pointer transition-colors",
-                  selectedId === u.id ? "bg-sky-50" : "hover:bg-slate-50"
+                  selectedId === u.id ? "bg-sky-50 dark:bg-sky-950" : "hover:bg-slate-50"
                 )}
               >
                 <div>
@@ -209,7 +255,6 @@ export default function UsersPage() {
           )}
         </div>
 
-        {/* Permission Toggle Matrix */}
         <div className="lg:col-span-2 bg-white rounded-2xl border border-slate-200 p-5 space-y-4">
           {!selected ? (
             <div className="text-center text-sm text-slate-400 py-10">
@@ -245,6 +290,22 @@ export default function UsersPage() {
                 </div>
               </div>
 
+              {fields.length > 0 && (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pb-3 border-b border-slate-100">
+                  {fields.map((f) => (
+                    <label key={f.id} className="space-y-1">
+                      <span className="text-xs font-medium text-sky-700">{f.label}</span>
+                      <input
+                        type={f.fieldType === "NUMBER" ? "number" : f.fieldType === "DATE" ? "date" : "text"}
+                        defaultValue={String(selected.customData?.[f.key] ?? "")}
+                        onBlur={(e) => updateCustomField(selected, f.key, e.target.value)}
+                        className="w-full rounded-xl border border-slate-300 px-3 py-1.5 text-sm"
+                      />
+                    </label>
+                  ))}
+                </div>
+              )}
+
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                 {PERMISSION_DEFINITIONS.map((perm) => {
                   const enabled = Boolean(selected.permissions?.[perm.key]);
@@ -256,7 +317,7 @@ export default function UsersPage() {
                       className={cn(
                         "flex items-center justify-between p-3 rounded-xl border text-left transition-colors",
                         enabled
-                          ? "bg-sky-50/70 border-sky-200"
+                          ? "bg-sky-50/70 dark:bg-sky-950/60 border-sky-200 dark:border-sky-800"
                           : "bg-slate-50 border-slate-200 opacity-75"
                       )}
                     >
@@ -280,6 +341,16 @@ export default function UsersPage() {
           )}
         </div>
       </div>
+
+      {showFieldsModal && (
+        <CustomFieldsModal
+          scope="USER"
+          title="Cột tự thêm — Tài khoản"
+          fields={fields}
+          onClose={() => setShowFieldsModal(false)}
+          onChanged={load}
+        />
+      )}
     </div>
   );
 }

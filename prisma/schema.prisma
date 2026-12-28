@@ -16,10 +16,25 @@ model User {
   isAdmin      Boolean            @default(false)
   isActive     Boolean            @default(true)
   permissions  Json               @default("{}")
+  customData   Json               @default("{}")
   createdAt    DateTime           @default(now())
   updatedAt    DateTime           @updatedAt
 
   pushSubscriptions PushSubscription[]
+}
+
+model Supplier {
+  id              String    @id @default(cuid())
+  name            String    @unique
+  phone           String?
+  supportsReturn  Boolean   @default(true) // Có hỗ trợ hàng không?
+  alertDaysBefore Int       @default(7)    // Báo date trước bao nhiêu ngày?
+  note            String?
+  customData      Json      @default("{}")
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+
+  products        Product[]
 }
 
 model HandlingRule {
@@ -30,6 +45,7 @@ model HandlingRule {
   color            String        @default("#f59e0b")
   description      String?
   isActive         Boolean       @default(true)
+  customData       Json          @default("{}")
   createdAt        DateTime      @default(now())
   updatedAt        DateTime      @updatedAt
 
@@ -38,12 +54,25 @@ model HandlingRule {
   pendingItems     PendingItem[]
 }
 
+model PendingStatus {
+  id         String   @id @default(cuid())
+  code       String   @unique
+  label      String
+  color      String   @default("#f59e0b")
+  isResolved Boolean  @default(false)
+  sortOrder  Int      @default(0)
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+}
+
 model Product {
   id                    String        @id @default(cuid())
   barcode               String        @unique
   internalCode          String?
   name                  String
   supplierName          String?
+  supplierId            String?
+  supplier              Supplier?     @relation(fields: [supplierId], references: [id], onDelete: SetNull)
   alertDaysBefore       Int           @default(7)
   defaultHandlingRuleId String?
   defaultHandlingRule   HandlingRule? @relation(fields: [defaultHandlingRuleId], references: [id], onDelete: SetNull)
@@ -90,8 +119,9 @@ model PendingItem {
   handlingRule   HandlingRule? @relation(fields: [handlingRuleId], references: [id], onDelete: SetNull)
   quantity       Int
   expDate        DateTime
-  status         String        @default("PENDING") // PENDING | IN_PROGRESS | COMPLETED | DISCARDED
+  status         String        @default("PENDING")
   note           String?
+  customData     Json          @default("{}")
   pulledById     String?
   pulledAt       DateTime      @default(now())
   resolvedAt     DateTime?
@@ -102,7 +132,8 @@ model PendingItem {
 
 model CustomField {
   id          String   @id @default(cuid())
-  key         String   @unique
+  scope       String   @default("PRODUCT") // PRODUCT | PENDING | HANDLING_RULE | SUPPLIER | USER
+  key         String
   label       String
   fieldType   String   @default("TEXT") // TEXT | NUMBER | DATE | SELECT
   options     Json?
@@ -111,6 +142,9 @@ model CustomField {
   sortOrder   Int      @default(0)
   createdAt   DateTime @default(now())
   updatedAt   DateTime @updatedAt
+
+  @@unique([scope, key])
+  @@index([scope, sortOrder])
 }
 
 model FloorMap {

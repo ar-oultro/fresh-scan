@@ -149,6 +149,7 @@ export default function ScanPage() {
             barcode={result.barcode}
             customFields={result.customFields}
             handlingRules={result.handlingRules}
+            suppliers={result.suppliers}
             onCreated={handleCreated}
           />
         )

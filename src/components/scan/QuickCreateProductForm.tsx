@@ -2,12 +2,13 @@
 
 import { useState } from "react";
 import { PlusCircle } from "lucide-react";
-import type { CustomFieldDto, HandlingRuleDto, ProductScanDto } from "./types";
+import type { CustomFieldDto, HandlingRuleDto, ProductScanDto, SupplierDto } from "./types";
 
 interface QuickCreateProductFormProps {
   barcode: string;
   customFields: CustomFieldDto[];
   handlingRules: HandlingRuleDto[];
+  suppliers?: SupplierDto[];
   onCreated: (product: ProductScanDto) => void;
 }
 
@@ -15,10 +16,12 @@ export function QuickCreateProductForm({
   barcode,
   customFields,
   handlingRules,
+  suppliers = [],
   onCreated,
 }: QuickCreateProductFormProps) {
   const [name, setName] = useState("");
   const [internalCode, setInternalCode] = useState("");
+  const [supplierId, setSupplierId] = useState("");
   const [supplierName, setSupplierName] = useState("");
   const [alertDaysBefore, setAlertDaysBefore] = useState(7);
   const [defaultHandlingRuleId, setDefaultHandlingRuleId] = useState("");
@@ -41,6 +44,7 @@ export function QuickCreateProductForm({
           barcode,
           name,
           internalCode: internalCode || null,
+          supplierId: supplierId || null,
           supplierName: supplierName || null,
           alertDaysBefore,
           defaultHandlingRuleId: defaultHandlingRuleId || null,
@@ -107,12 +111,24 @@ export function QuickCreateProductForm({
 
         <label className="block space-y-1">
           <span className="text-xs font-medium text-slate-700">Nhà cung cấp</span>
-          <input
-            value={supplierName}
-            onChange={(e) => setSupplierName(e.target.value)}
-            placeholder="VD: Vinamilk / CP"
-            className="w-full rounded-xl border border-slate-300 px-3 py-2.5 text-sm"
-          />
+          <select
+            value={supplierId}
+            onChange={(e) => {
+              const id = e.target.value;
+              const sup = suppliers.find((s) => s.id === id);
+              setSupplierId(id);
+              setSupplierName(sup?.name ?? "");
+              if (sup) setAlertDaysBefore(sup.alertDaysBefore);
+            }}
+            className="w-full rounded-xl border border-slate-300 px-3 py-2.5 text-sm bg-white"
+          >
+            <option value="">-- Chọn NCC --</option>
+            {suppliers.map((s) => (
+              <option key={s.id} value={s.id}>
+                {s.name} ({s.supportsReturn ? "Có HT" : "Không HT"} • {s.alertDaysBefore}d)
+              </option>
+            ))}
+          </select>
         </label>
 
         <label className="block space-y-1">

@@ -4,14 +4,30 @@ import { useEffect, useRef, useState } from "react";
 import { Columns3, Download, Pencil, Plus, Search, Trash2, Upload } from "lucide-react";
 import * as XLSX from "xlsx";
 import { CustomFieldsModal, type CustomFieldItem } from "@/components/products/CustomFieldsModal";
-import { cn, daysUntilExpiry, formatDate, formatDateTime, getExpiryBadge } from "@/lib/utils";
+import {
+  calcAlertDateInfo,
+  cn,
+  daysUntilExpiry,
+  formatDate,
+  formatDateTime,
+  getExpiryBadge,
+} from "@/lib/utils";
+
+interface SupplierRef {
+  id: string;
+  name: string;
+  supportsReturn: boolean;
+  alertDaysBefore: number;
+}
 
 interface ProductRow {
   id: string;
   barcode: string;
   internalCode: string | null;
   name: string;
+  supplierId: string | null;
   supplierName: string | null;
+  supplier: SupplierRef | null;
   alertDaysBefore: number;
   defaultHandlingRuleId: string | null;
   defaultHandlingRule: { id: string; name: string; color: string } | null;
@@ -30,6 +46,7 @@ const EMPTY_FORM = {
   barcode: "",
   name: "",
   internalCode: "",
+  supplierId: "",
   supplierName: "",
   alertDaysBefore: 7,
   defaultHandlingRuleId: "",
@@ -40,6 +57,7 @@ export default function ProductsPage() {
   const [items, setItems] = useState<ProductRow[]>([]);
   const [fields, setFields] = useState<CustomFieldItem[]>([]);
   const [rules, setRules] = useState<RuleOption[]>([]);
+  const [suppliers, setSuppliers] = useState<SupplierRef[]>([]);
   const [query, setQuery] = useState("");
   const [loading, setLoading] = useState(true);
   const [showFieldsModal, setShowFieldsModal] = useState(false);
@@ -52,15 +70,22 @@ export default function ProductsPage() {
   const loadAll = async (q = query) => {
     setLoading(true);
     try {
-      const [pRes, fRes, rRes] = await Promise.all([
+      const [pRes, fRes, rRes, sRes] = await Promise.all([
         fetch(`/api/products?q=${encodeURIComponent(q)}`),
-        fetch("/api/custom-fields"),
+        fetch("/api/custom-fields?scope=PRODUCT"),
         fetch("/api/handling-rules"),
+        fetch("/api/suppliers"),
       ]);
-      const [pData, fData, rData] = await Promise.all([pRes.json(), fRes.json(), rRes.json()]);
+      const [pData, fData, rData, sData] = await Promise.all([
+        pRes.json(),
+        fRes.json(),
+        rRes.json(),
+        sRes.json(),
+      ]);
       if (pRes.ok) setItems(pData.items ?? []);
       if (fRes.ok) setFields(fData.items ?? []);
       if (rRes.ok) setRules(rData.items ?? []);
+      if (sRes.ok) setSuppliers(sData.items ?? []);
     } finally {
       setLoading(false);
     }
@@ -72,6 +97,16 @@ export default function ProductsPage() {
   }, []);
 
   const visibleFields = fields.filter((f) => f.showInTable);
+
+  const handleSupplierSelect = (supId: string) => {
+    const sup = suppliers.find((s) => s.id === supId);
+    setForm((prev) => ({
+      ...prev,
+      supplierId: supId,
+      supplierName: sup?.name ?? prev.supplierName,
+      alertDaysBefore: sup ? sup.alertDaysBefore : prev.alertDaysBefore,
+    }));
+  };
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -93,15 +128,14 @@ export default function ProductsPage() {
   const handleEdit = (p: ProductRow) => {
     setEditingId(p.id);
     const customStrings: Record<string, string> = {};
-    for (const f of fields) {
-      customStrings[f.key] = String(p.customData?.[f.key] ?? "");
-    }
+    for (const f of fields) customStrings[f.key] = String(p.customData?.[f.key] ?? "");
     setForm({
       barcode: p.barcode,
       name: p.name,
       internalCode: p.internalCode ?? "",
-      supplierName: p.supplierName ?? "",
-      alertDaysBefore: p.alertDaysBefore,
+      supplierId: p.supplierId ?? "",
+      supplierName: p.supplier?.name ?? p.supplierName ?? "",
+      alertDaysBefore: p.supplier?.alertDaysBefore ?? p.alertDaysBefore,
       defaultHandlingRuleId: p.defaultHandlingRuleId ?? "",
       customData: customStrings,
     });
@@ -118,28 +152,28 @@ export default function ProductsPage() {
     const rows = items.map((p) => {
       const nearest = p.batches[0];
       const totalQty = p.batches.reduce((s, b) => s + b.quantity, 0);
+      const alertDays = p.supplier?.alertDaysBefore ?? p.alertDaysBefore;
+      const alertInfo = nearest ? calcAlertDateInfo(nearest.expDate, alertDays) : null;
       const base: Record<string, unknown> = {
         "Mã vạch": p.barcode,
         "Tên SP": p.name,
         "Mã nội bộ": p.internalCode ?? "",
-        "Nhà cung cấp": p.supplierName ?? "",
-        "NSX (Lô gần nhất)": nearest ? formatDate(nearest.mfgDate) : "",
-        "HSD (Lô gần nhất)": nearest ? formatDate(nearest.expDate) : "",
+        "Nhà cung cấp": p.supplier?.name ?? p.supplierName ?? "",
+        "Hỗ trợ NCC": p.supplier ? (p.supplier.supportsReturn ? "Có hỗ trợ" : "Không hỗ trợ") : "",
+        "HSD gần nhất": nearest ? formatDate(nearest.expDate) : "",
+        "Ngày cần báo date": alertInfo ? alertInfo.alertDateFormatted : "",
         "Tổng SL": totalQty,
-        "Báo date (ngày)": p.alertDaysBefore,
+        "Báo date trước (ngày)": alertDays,
         "Phương án xử lý": p.defaultHandlingRule?.name ?? "",
-        "Thời gian nhập": formatDateTime(p.createdAt),
         "Thời gian sửa": formatDateTime(p.updatedAt),
       };
-      for (const f of fields) {
-        base[f.label] = p.customData?.[f.key] ?? "";
-      }
+      for (const f of fields) base[f.label] = p.customData?.[f.key] ?? "";
       return base;
     });
     const ws = XLSX.utils.json_to_sheet(rows);
     const wb = XLSX.utils.book_new();
-    XLSX.utils.book_append_sheet(wb, ws, "SanPham");
-    XLSX.writeFile(wb, `freshscan-san-pham-${new Date().toISOString().slice(0, 10)}.xlsx`);
+    XLSX.utils.book_append_sheet(wb, ws, "TheoDoiHSD");
+    XLSX.writeFile(wb, `freshscan-theo-doi-hsd-${new Date().toISOString().slice(0, 10)}.xlsx`);
   };
 
   const handleImportFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -156,7 +190,7 @@ export default function ProductsPage() {
           name: String(r["Tên SP"] ?? r["name"] ?? "").trim(),
           internalCode: r["Mã nội bộ"] ? String(r["Mã nội bộ"]) : null,
           supplierName: r["Nhà cung cấp"] ? String(r["Nhà cung cấp"]) : null,
-          alertDaysBefore: Number(r["Báo date (ngày)"] ?? 7) || 7,
+          alertDaysBefore: Number(r["Báo date (ngày)"] ?? r["Báo date trước (ngày)"] ?? 7) || 7,
           expDate: r["HSD"] ? String(r["HSD"]) : null,
           quantity: r["Số lượng"] ? Number(r["Số lượng"]) : undefined,
         }))
@@ -187,9 +221,9 @@ export default function ProductsPage() {
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1 className="text-xl font-bold text-slate-900">Sản phẩm & Cột động</h1>
+          <h1 className="text-xl font-bold text-slate-900">Theo dõi HSD</h1>
           <p className="text-xs text-slate-500">
-            Ưu tiên Mã vạch cột đầu, tuỳ biến cột kiểu Orca Scan & Import/Export Excel
+            Ưu tiên Mã vạch cột đầu, tự tính ngày cần báo date theo NCC & hỗ trợ thêm/sửa/xoá cột
           </p>
         </div>
 
@@ -200,7 +234,7 @@ export default function ProductsPage() {
             className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700"
           >
             <Columns3 className="w-4 h-4" />
-            <span>Cột tự thêm ({fields.length})</span>
+            <span>Sửa cột ({fields.length})</span>
           </button>
 
           <input
@@ -249,7 +283,6 @@ export default function ProductsPage() {
         </div>
       )}
 
-      {/* Search Bar */}
       <form
         onSubmit={(e) => {
           e.preventDefault();
@@ -272,7 +305,6 @@ export default function ProductsPage() {
         </button>
       </form>
 
-      {/* Add / Edit Form */}
       {showForm && (
         <form
           onSubmit={handleSave}
@@ -302,18 +334,24 @@ export default function ProductsPage() {
               placeholder="Mã nội bộ"
               className="rounded-xl border border-slate-300 px-3 py-2 text-sm"
             />
-            <input
-              value={form.supplierName}
-              onChange={(e) => setForm({ ...form, supplierName: e.target.value })}
-              placeholder="Nhà cung cấp"
-              className="rounded-xl border border-slate-300 px-3 py-2 text-sm"
-            />
+            <select
+              value={form.supplierId}
+              onChange={(e) => handleSupplierSelect(e.target.value)}
+              className="rounded-xl border border-slate-300 px-3 py-2 text-sm bg-white"
+            >
+              <option value="">-- Chọn Nhà cung cấp --</option>
+              {suppliers.map((s) => (
+                <option key={s.id} value={s.id}>
+                  {s.name} ({s.supportsReturn ? "Có hỗ trợ" : "Không HT"} • báo trước {s.alertDaysBefore}d)
+                </option>
+              ))}
+            </select>
             <input
               type="number"
               min={0}
               value={form.alertDaysBefore}
               onChange={(e) => setForm({ ...form, alertDaysBefore: Number(e.target.value) })}
-              placeholder="Thời hạn báo date (ngày)"
+              placeholder="Báo date trước (ngày)"
               className="rounded-xl border border-slate-300 px-3 py-2 text-sm"
             />
             <select
@@ -362,17 +400,20 @@ export default function ProductsPage() {
         </form>
       )}
 
-      {/* Orca-Scan Style Table (Barcode First!) */}
+      {/* Horizontal-scroll table on mobile (no cell wrapping) */}
       <div className="bg-white rounded-2xl border border-slate-200 overflow-x-auto">
         <table className="w-full text-sm text-left">
-          <thead className="bg-slate-50 border-b border-slate-200 text-xs text-slate-500 uppercase whitespace-nowrap">
+          <thead className="bg-slate-50 border-b border-slate-200 text-xs text-slate-500 uppercase">
             <tr>
-              <th className="px-4 py-3 sticky left-0 bg-slate-50">Mã vạch</th>
+              <th className="px-4 py-3 sticky left-0 bg-slate-50 z-10">Mã vạch</th>
               <th className="px-4 py-3">Tên SP</th>
               <th className="px-4 py-3">Mã nội bộ</th>
+              <th className="px-4 py-3">Nhà cung cấp</th>
+              <th className="px-4 py-3">Hỗ trợ NCC</th>
               <th className="px-4 py-3">HSD gần nhất</th>
+              <th className="px-4 py-3">Ngày cần báo date</th>
               <th className="px-4 py-3">SL tồn</th>
-              <th className="px-4 py-3">Báo date</th>
+              <th className="px-4 py-3">Báo trước</th>
               <th className="px-4 py-3">Phương án xử lý</th>
               {visibleFields.map((f) => (
                 <th key={f.id} className="px-4 py-3 text-sky-700">
@@ -386,13 +427,13 @@ export default function ProductsPage() {
           <tbody className="divide-y divide-slate-100">
             {loading ? (
               <tr>
-                <td colSpan={9 + visibleFields.length} className="px-4 py-8 text-center text-slate-400">
+                <td colSpan={12 + visibleFields.length} className="px-4 py-8 text-center text-slate-400">
                   Đang tải...
                 </td>
               </tr>
             ) : items.length === 0 ? (
               <tr>
-                <td colSpan={9 + visibleFields.length} className="px-4 py-8 text-center text-slate-400">
+                <td colSpan={12 + visibleFields.length} className="px-4 py-8 text-center text-slate-400">
                   Chưa có sản phẩm nào. Bạn có thể bấm <strong>Import Excel</strong> hoặc <strong>Thêm SP</strong>.
                 </td>
               </tr>
@@ -400,27 +441,66 @@ export default function ProductsPage() {
               items.map((p) => {
                 const nearest = p.batches[0];
                 const totalQty = p.batches.reduce((s, b) => s + b.quantity, 0);
+                const alertDays = p.supplier?.alertDaysBefore ?? p.alertDaysBefore;
                 const badge = nearest
-                  ? getExpiryBadge(daysUntilExpiry(nearest.expDate), p.alertDaysBefore)
+                  ? getExpiryBadge(daysUntilExpiry(nearest.expDate), alertDays)
                   : null;
+                const alertInfo = nearest
+                  ? calcAlertDateInfo(nearest.expDate, alertDays)
+                  : null;
+
                 return (
-                  <tr key={p.id} className="hover:bg-slate-50 whitespace-nowrap">
-                    <td className="px-4 py-3 font-mono text-xs font-bold text-sky-700 sticky left-0 bg-white">
+                  <tr key={p.id} className="hover:bg-slate-50">
+                    <td className="px-4 py-3 font-mono text-xs font-bold text-sky-700 sticky left-0 bg-white z-10">
                       {p.barcode}
                     </td>
                     <td className="px-4 py-3 font-medium text-slate-900">{p.name}</td>
                     <td className="px-4 py-3 text-slate-600">{p.internalCode || "—"}</td>
+                    <td className="px-4 py-3 text-slate-700">
+                      {p.supplier?.name ?? p.supplierName ?? "—"}
+                    </td>
+                    <td className="px-4 py-3">
+                      {p.supplier ? (
+                        <span
+                          className={
+                            p.supplier.supportsReturn
+                              ? "px-2 py-0.5 rounded-full text-xs font-semibold bg-emerald-100 text-emerald-800"
+                              : "px-2 py-0.5 rounded-full text-xs font-semibold bg-red-100 text-red-700"
+                          }
+                        >
+                          {p.supplier.supportsReturn ? "Có hỗ trợ" : "Không hỗ trợ"}
+                        </span>
+                      ) : (
+                        <span className="text-slate-400 text-xs">—</span>
+                      )}
+                    </td>
                     <td className="px-4 py-3">
                       {nearest && badge ? (
                         <span className={cn("px-2.5 py-0.5 rounded-full text-xs font-semibold", badge.className)}>
-                          {formatDate(nearest.expDate)}
+                          {formatDate(nearest.expDate)} • {badge.label}
                         </span>
                       ) : (
                         <span className="text-slate-400 text-xs">Chưa có lô</span>
                       )}
                     </td>
+                    <td className="px-4 py-3">
+                      {alertInfo ? (
+                        <span
+                          className={cn(
+                            "px-2.5 py-0.5 rounded-full text-xs font-semibold",
+                            alertInfo.urgent
+                              ? "bg-red-100 text-red-700"
+                              : "bg-sky-100 text-sky-800"
+                          )}
+                        >
+                          {alertInfo.alertDateFormatted} ({alertInfo.statusText})
+                        </span>
+                      ) : (
+                        <span className="text-slate-400 text-xs">—</span>
+                      )}
+                    </td>
                     <td className="px-4 py-3 font-bold text-slate-900">{totalQty}</td>
-                    <td className="px-4 py-3 text-slate-600">{p.alertDaysBefore} ngày</td>
+                    <td className="px-4 py-3 text-slate-600">{alertDays} ngày</td>
                     <td className="px-4 py-3">
                       {p.defaultHandlingRule ? (
                         <span
@@ -467,6 +547,8 @@ export default function ProductsPage() {
 
       {showFieldsModal && (
         <CustomFieldsModal
+          scope="PRODUCT"
+          title="Cột tự thêm — Theo dõi HSD"
           fields={fields}
           onClose={() => setShowFieldsModal(false)}
           onChanged={() => loadAll()}
