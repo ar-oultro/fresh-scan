@@ -1,0 +1,146 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+model User {
+  id           String             @id @default(cuid())
+  username     String             @unique
+  fullName     String
+  passwordHash String
+  roleLabel    String             @default("Nhân viên")
+  isAdmin      Boolean            @default(false)
+  isActive     Boolean            @default(true)
+  permissions  Json               @default("{}")
+  createdAt    DateTime           @default(now())
+  updatedAt    DateTime           @updatedAt
+
+  pushSubscriptions PushSubscription[]
+}
+
+model HandlingRule {
+  id               String        @id @default(cuid())
+  name             String
+  supplierName     String?
+  daysBeforeExpiry Int           @default(7)
+  color            String        @default("#f59e0b")
+  description      String?
+  isActive         Boolean       @default(true)
+  createdAt        DateTime      @default(now())
+  updatedAt        DateTime      @updatedAt
+
+  products         Product[]
+  batches          Batch[]
+  pendingItems     PendingItem[]
+}
+
+model Product {
+  id                    String        @id @default(cuid())
+  barcode               String        @unique
+  internalCode          String?
+  name                  String
+  supplierName          String?
+  alertDaysBefore       Int           @default(7)
+  defaultHandlingRuleId String?
+  defaultHandlingRule   HandlingRule? @relation(fields: [defaultHandlingRuleId], references: [id], onDelete: SetNull)
+  mapZoneId             String?
+  customData            Json          @default("{}")
+  createdAt             DateTime      @default(now())
+  updatedAt             DateTime      @updatedAt
+
+  batches               Batch[]
+  pendingItems          PendingItem[]
+
+  @@index([name])
+  @@index([internalCode])
+}
+
+model Batch {
+  id             String        @id @default(cuid())
+  productId      String
+  product        Product       @relation(fields: [productId], references: [id], onDelete: Cascade)
+  mfgDate        DateTime?
+  expDate        DateTime
+  quantity       Int           @default(1)
+  status         String        @default("ACTIVE") // ACTIVE | SOLD_OUT | PULLED
+  handlingRuleId String?
+  handlingRule   HandlingRule? @relation(fields: [handlingRuleId], references: [id], onDelete: SetNull)
+  customData     Json          @default("{}")
+  createdById    String?
+  createdAt      DateTime      @default(now())
+  updatedAt      DateTime      @updatedAt
+
+  pendingItems   PendingItem[]
+
+  @@index([productId, status, expDate])
+  @@index([status, expDate])
+}
+
+model PendingItem {
+  id             String        @id @default(cuid())
+  productId      String
+  product        Product       @relation(fields: [productId], references: [id], onDelete: Cascade)
+  batchId        String?
+  batch          Batch?        @relation(fields: [batchId], references: [id], onDelete: SetNull)
+  handlingRuleId String?
+  handlingRule   HandlingRule? @relation(fields: [handlingRuleId], references: [id], onDelete: SetNull)
+  quantity       Int
+  expDate        DateTime
+  status         String        @default("PENDING") // PENDING | IN_PROGRESS | COMPLETED | DISCARDED
+  note           String?
+  pulledById     String?
+  pulledAt       DateTime      @default(now())
+  resolvedAt     DateTime?
+  updatedAt      DateTime      @updatedAt
+
+  @@index([status, expDate])
+}
+
+model CustomField {
+  id          String   @id @default(cuid())
+  key         String   @unique
+  label       String
+  fieldType   String   @default("TEXT") // TEXT | NUMBER | DATE | SELECT
+  options     Json?
+  showOnScan  Boolean  @default(true)
+  showInTable Boolean  @default(true)
+  sortOrder   Int      @default(0)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+}
+
+model FloorMap {
+  id        String   @id @default(cuid())
+  name      String   @default("Mặt bằng siêu thị")
+  width     Int      @default(1000)
+  height    Int      @default(650)
+  blocks    Json     @default("[]")
+  updatedAt DateTime @updatedAt
+}
+
+model PushSubscription {
+  id        String   @id @default(cuid())
+  userId    String?
+  user      User?    @relation(fields: [userId], references: [id], onDelete: Cascade)
+  endpoint  String   @unique
+  p256dh    String
+  auth      String
+  createdAt DateTime @default(now())
+}
+
+model NotificationLog {
+  id        String   @id @default(cuid())
+  title     String
+  body      String
+  type      String   @default("EXPIRY_WARNING") // EXPIRY_WARNING | FEFO_ALERT | SYSTEM
+  productId String?
+  batchId   String?
+  isRead    Boolean  @default(false)
+  createdAt DateTime @default(now())
+
+  @@index([isRead, createdAt])
+}

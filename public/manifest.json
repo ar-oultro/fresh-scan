@@ -1,0 +1,18 @@
+{
+  "name": "FreshScan — Quản lý HSD Đông Mát",
+  "short_name": "FreshScan",
+  "description": "Quản lý hạn sử dụng hàng đông mát siêu thị bằng quét mã vạch PWA",
+  "start_url": "/scan",
+  "display": "standalone",
+  "background_color": "#f8fafc",
+  "theme_color": "#0284c7",
+  "orientation": "portrait-primary",
+  "icons": [
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}
