@@ -1,10 +1,34 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
-  <rect width="512" height="512" rx="112" fill="#0284c7"/>
-  <rect x="96" y="136" width="32" height="240" rx="8" fill="#ffffff"/>
-  <rect x="152" y="136" width="16" height="240" rx="6" fill="#ffffff"/>
-  <rect x="192" y="136" width="44" height="240" rx="8" fill="#ffffff"/>
-  <rect x="260" y="136" width="20" height="240" rx="6" fill="#ffffff"/>
-  <rect x="304" y="136" width="36" height="240" rx="8" fill="#ffffff"/>
-  <rect x="364" y="136" width="52" height="240" rx="8" fill="#ffffff"/>
-  <rect x="72" y="244" width="368" height="24" rx="12" fill="#38bdf8"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" fill="none">
+  <defs>
+    <linearGradient id="woodBg" x1="0" y1="0" x2="512" y2="512" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#3B281E"/>
+      <stop offset="100%" stop-color="#231710"/>
+    </linearGradient>
+    <linearGradient id="fujiGrad" x1="96" y1="96" x2="416" y2="416" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#5CC438"/>
+      <stop offset="100%" stop-color="#F58220"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Nền gỗ trầm bo góc -->
+  <rect width="512" height="512" rx="112" fill="url(#woodBg)"/>
+  <rect x="16" y="16" width="480" height="480" rx="98" stroke="url(#fujiGrad)" stroke-width="14" stroke-opacity="0.9"/>
+
+  <!-- 4 góc khung ngắm quét mã -->
+  <path d="M104 168V124C104 112.954 112.954 104 124 104H168" stroke="#5CC438" stroke-width="22" stroke-linecap="round"/>
+  <path d="M344 104H388C399.046 104 408 112.954 408 124V168" stroke="#F58220" stroke-width="22" stroke-linecap="round"/>
+  <path d="M104 344V388C104 399.046 112.954 408 124 408H168" stroke="#F58220" stroke-width="22" stroke-linecap="round"/>
+  <path d="M344 408H388C399.046 408 408 399.046 408 388V344" stroke="#5CC438" stroke-width="22" stroke-linecap="round"/>
+
+  <!-- Các vạch barcode kem sáng -->
+  <rect x="148" y="170" width="22" height="172" rx="8" fill="#FFFBF5"/>
+  <rect x="186" y="170" width="12" height="172" rx="6" fill="#FAF3E8"/>
+  <rect x="214" y="170" width="32" height="172" rx="8" fill="#FFFBF5"/>
+  <rect x="262" y="170" width="14" height="172" rx="6" fill="#FAF3E8"/>
+  <rect x="292" y="170" width="26" height="172" rx="8" fill="#FFFBF5"/>
+  <rect x="334" y="170" width="30" height="172" rx="8" fill="#FFFBF5"/>
+
+  <!-- Tia laser quét cam FujiMart -->
+  <rect x="116" y="246" width="280" height="20" rx="10" fill="#F58220"/>
+  <rect x="128" y="251" width="256" height="10" rx="5" fill="#FFD2A6"/>
 </svg>

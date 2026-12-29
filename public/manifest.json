@@ -1,11 +1,11 @@
 {
-  "name": "FreshScan — Quản lý HSD Đông Mát",
-  "short_name": "FreshScan",
-  "description": "Quản lý hạn sử dụng hàng đông mát siêu thị bằng quét mã vạch PWA",
+  "name": "FujiMart FreshScan — Quản lý HSD Đông Mát",
+  "short_name": "FujiMart HSD",
+  "description": "Quản lý hạn sử dụng hàng đông mát siêu thị FujiMart bằng quét mã vạch PWA",
   "start_url": "/scan",
   "display": "standalone",
-  "background_color": "#f8fafc",
-  "theme_color": "#0284c7",
+  "background_color": "#231710",
+  "theme_color": "#2C1D14",
   "orientation": "portrait-primary",
   "icons": [
     {

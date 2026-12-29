@@ -19,6 +19,11 @@ export const metadata: Metadata = {
   description:
     "Phần mềm PWA quét mã vạch & quản lý hạn sử dụng hàng đông mát siêu thị FujiMart",
   manifest: "/manifest.json",
+  icons: {
+    icon: "/icon.svg",
+    shortcut: "/icon.svg",
+    apple: "/icon.svg",
+  },
   appleWebApp: {
     capable: true,
     statusBarStyle: "default",
