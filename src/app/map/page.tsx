@@ -46,6 +46,26 @@ const COLOR_PRESETS = [
   "#593D2D", // Quầy / Lối đi (Gỗ trầm)
 ];
 
+type ResizeDir = "n" | "s" | "e" | "w" | "nw" | "ne" | "sw" | "se";
+
+const MIN_BLOCK_W = 50;
+const MIN_BLOCK_H = 40;
+
+const RESIZE_HANDLES: {
+  dir: ResizeDir;
+  className: string;
+  title: string;
+}[] = [
+  { dir: "n", className: "top-0 left-2 right-2 h-2 -translate-y-1/2 cursor-ns-resize", title: "Kéo cạnh trên" },
+  { dir: "s", className: "bottom-0 left-2 right-2 h-2 translate-y-1/2 cursor-ns-resize", title: "Kéo cạnh dưới" },
+  { dir: "w", className: "left-0 top-2 bottom-2 w-2 -translate-x-1/2 cursor-ew-resize", title: "Kéo cạnh trái" },
+  { dir: "e", className: "right-0 top-2 bottom-2 w-2 translate-x-1/2 cursor-ew-resize", title: "Kéo cạnh phải" },
+  { dir: "nw", className: "-left-1 -top-1 w-3 h-3 rounded-sm bg-white/85 hover:bg-white cursor-nwse-resize shadow z-10", title: "Kéo góc trên-trái" },
+  { dir: "ne", className: "-right-1 -top-1 w-3 h-3 rounded-sm bg-white/85 hover:bg-white cursor-nesw-resize shadow z-10", title: "Kéo góc trên-phải" },
+  { dir: "sw", className: "-left-1 -bottom-1 w-3 h-3 rounded-sm bg-white/85 hover:bg-white cursor-nesw-resize shadow z-10", title: "Kéo góc dưới-trái" },
+  { dir: "se", className: "-right-1 -bottom-1 w-3 h-3 rounded-sm bg-white/85 hover:bg-white cursor-nwse-resize shadow z-10", title: "Kéo góc dưới-phải" },
+];
+
 const snap = (v: number) => Math.max(0, Math.round(v / 10) * 10);
 
 function getZoneIds(p: ProductSummary): string[] {
@@ -82,6 +102,7 @@ function FloorMapInner() {
 
   const dragRef = useRef<{
     mode: "move" | "resize";
+    dir?: ResizeDir;
     id: string;
     startX: number;
     startY: number;
@@ -207,13 +228,15 @@ function FloorMapInner() {
   const onPointerDownBlock = (
     e: React.PointerEvent,
     block: MapBlock,
-    mode: "move" | "resize"
+    mode: "move" | "resize",
+    dir?: ResizeDir
   ) => {
     e.stopPropagation();
     (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
     setSelectedId(block.id);
     dragRef.current = {
       mode,
+      dir,
       id: block.id,
       startX: e.clientX,
       startY: e.clientY,
@@ -235,11 +258,30 @@ function FloorMapInner() {
         if (drag.mode === "move") {
           return { ...b, x: snap(drag.origX + dx), y: snap(drag.origY + dy) };
         }
-        return {
-          ...b,
-          w: Math.max(50, snap(drag.origW + dx)),
-          h: Math.max(40, snap(drag.origH + dy)),
-        };
+        const dir = drag.dir ?? "se";
+        let x = drag.origX;
+        let y = drag.origY;
+        let w = drag.origW;
+        let h = drag.origH;
+
+        if (dir.includes("e")) {
+          w = Math.max(MIN_BLOCK_W, snap(drag.origW + dx));
+        }
+        if (dir.includes("s")) {
+          h = Math.max(MIN_BLOCK_H, snap(drag.origH + dy));
+        }
+        if (dir.includes("w")) {
+          const origRight = drag.origX + drag.origW;
+          x = Math.min(origRight - MIN_BLOCK_W, snap(drag.origX + dx));
+          w = origRight - x;
+        }
+        if (dir.includes("n")) {
+          const origBottom = drag.origY + drag.origH;
+          y = Math.min(origBottom - MIN_BLOCK_H, snap(drag.origY + dy));
+          h = origBottom - y;
+        }
+
+        return { ...b, x, y, w, h };
       })
     );
   };
@@ -356,7 +398,7 @@ function FloorMapInner() {
           </>
         ) : (
           <div className="text-xs sm:text-sm text-[#6B5344] font-medium">
-            Bấm vào một ô trên sơ đồ để sửa nhãn/màu, xem các sản phẩm đang đặt tại ô đó, kéo để di chuyển hoặc kéo góc dưới-phải để đổi kích thước.
+            Bấm vào một ô trên sơ đồ để sửa nhãn/màu, xem các sản phẩm đang đặt tại ô đó, kéo để di chuyển hoặc kéo các cạnh/góc để đổi kích thước.
           </div>
         )}
       </div>
@@ -409,7 +451,7 @@ function FloorMapInner() {
                   >
                     {/* Product Count Badge */}
                     {count > 0 && (
-                      <span className="absolute -top-2 -right-2 px-2 py-0.5 rounded-full bg-[#2C1D14] border-2 border-[#FFFBF5] text-[#FDF6EC] text-[11px] font-black shadow">
+                      <span className="pointer-events-none absolute -top-2 -right-2 px-2 py-0.5 rounded-full bg-[#2C1D14] border-2 border-[#FFFBF5] text-[#FDF6EC] text-[11px] font-black shadow">
                         {count} SP
                       </span>
                     )}
@@ -422,12 +464,17 @@ function FloorMapInner() {
                       {b.label}
                     </span>
 
-                    {/* Resize Handle */}
-                    <div
-                      onPointerDown={(e) => onPointerDownBlock(e, b, "resize")}
-                      className="absolute right-1 bottom-1 w-4 h-4 rounded-sm bg-white/85 hover:bg-white cursor-se-resize shadow"
-                      title="Kéo để đổi kích thước"
-                    />
+                    {/* 4-direction & corner resize handles */}
+                    {RESIZE_HANDLES.map((handle) => (
+                      <div
+                        key={handle.dir}
+                        onPointerDown={(e) =>
+                          onPointerDownBlock(e, b, "resize", handle.dir)
+                        }
+                        className={cn("absolute", handle.className)}
+                        title={handle.title}
+                      />
+                    ))}
                   </div>
                 );
               })}
