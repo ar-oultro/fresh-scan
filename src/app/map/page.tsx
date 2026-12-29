@@ -1,7 +1,19 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
-import { Copy, Plus, Save, Trash2 } from "lucide-react";
+import { Suspense, useEffect, useMemo, useRef, useState } from "react";
+import { useSearchParams } from "next/navigation";
+import {
+  Copy,
+  Loader2,
+  MapPin,
+  Package,
+  Plus,
+  Save,
+  Trash2,
+  X,
+  ZoomIn,
+} from "lucide-react";
+import { useSettings } from "@/components/settings/SettingsContext";
 import { cn } from "@/lib/utils";
 
 interface MapBlock {
@@ -15,23 +27,58 @@ interface MapBlock {
   textColor: string;
 }
 
+interface ProductSummary {
+  id: string;
+  barcode: string;
+  name: string | null;
+  imageData?: string | null;
+  mapZoneId?: string | null;
+  mapZoneIds?: unknown;
+  batches?: { id: string; quantity: number }[];
+}
+
 const COLOR_PRESETS = [
   "#0284c7", // Tủ đông (Xanh dương)
-  "#059669", // Tủ mát (Xanh lá)
-  "#f59e0b", // Kệ cận date (Vàng cam)
+  "#4DA32F", // Tủ mát (Xanh lá FujiMart)
+  "#F58220", // Kệ cận date (Cam FujiMart)
   "#dc2626", // Khu xử lý (Đỏ)
   "#7c3aed", // Kệ đặc biệt (Tím)
-  "#475569", // Quầy / Lối đi (Xám)
+  "#593D2D", // Quầy / Lối đi (Gỗ trầm)
 ];
 
 const snap = (v: number) => Math.max(0, Math.round(v / 10) * 10);
 
-export default function FloorMapPage() {
+function getZoneIds(p: ProductSummary): string[] {
+  const list = Array.isArray(p.mapZoneIds)
+    ? p.mapZoneIds.map((x) => String(x)).filter(Boolean)
+    : [];
+  if (p.mapZoneId && !list.includes(p.mapZoneId)) {
+    list.unshift(p.mapZoneId);
+  }
+  return list;
+}
+
+function FloorMapInner() {
+  const searchParams = useSearchParams();
+  const { showToast } = useSettings();
+
+  const highlightIds = useMemo(() => {
+    const raw = searchParams.get("highlight") ?? "";
+    return raw
+      .split(",")
+      .map((s) => s.trim())
+      .filter(Boolean);
+  }, [searchParams]);
+
+  const highlightSet = useMemo(() => new Set(highlightIds), [highlightIds]);
+
   const [mapName, setMapName] = useState("Mặt bằng khu Đông – Mát");
   const [blocks, setBlocks] = useState<MapBlock[]>([]);
+  const [products, setProducts] = useState<ProductSummary[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
-  const [toast, setToast] = useState<string | null>(null);
+  const [zoomedImage, setZoomedImage] = useState<{ src: string; title: string } | null>(null);
 
   const dragRef = useRef<{
     mode: "move" | "resize";
@@ -45,27 +92,65 @@ export default function FloorMapPage() {
   } | null>(null);
 
   useEffect(() => {
-    fetch("/api/floor-map")
-      .then((r) => r.json())
-      .then((d) => {
-        if (d.map) {
-          setMapName(d.map.name);
-          setBlocks(Array.isArray(d.map.blocks) ? d.map.blocks : []);
+    let active = true;
+    Promise.all([
+      fetch("/api/floor-map", { cache: "no-store" }).then((r) => r.json()),
+      fetch("/api/products", { cache: "no-store" }).then((r) => r.json()),
+    ])
+      .then(([mData, pData]) => {
+        if (!active) return;
+        if (mData?.map) {
+          setMapName(mData.map.name);
+          const loadedBlocks: MapBlock[] = Array.isArray(mData.map.blocks)
+            ? mData.map.blocks
+            : [];
+          setBlocks(loadedBlocks);
+          if (highlightIds.length > 0) {
+            const firstMatch = loadedBlocks.find((b) => highlightIds.includes(b.id));
+            if (firstMatch) setSelectedId(firstMatch.id);
+          }
+        }
+        if (Array.isArray(pData?.items)) {
+          setProducts(pData.items);
         }
       })
-      .catch(() => {});
-  }, []);
+      .catch(() => {
+        if (active) showToast("Không thể tải dữ liệu Sơ đồ 2D", undefined, { isError: true });
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [highlightIds, showToast]);
+
+  const productsByZone = useMemo(() => {
+    const map = new Map<string, ProductSummary[]>();
+    for (const p of products) {
+      for (const zId of getZoneIds(p)) {
+        const list = map.get(zId) ?? [];
+        list.push(p);
+        map.set(zId, list);
+      }
+    }
+    return map;
+  }, [products]);
 
   const selected = blocks.find((b) => b.id === selectedId) ?? null;
+  const selectedProducts = useMemo(
+    () => (selectedId ? productsByZone.get(selectedId) ?? [] : []),
+    [selectedId, productsByZone]
+  );
 
-  const addBlock = (color = "#0284c7") => {
+  const addBlock = (color = "#4DA32F") => {
     const newBlock: MapBlock = {
       id: `blk_${Date.now()}`,
       label: `Ô tủ ${blocks.length + 1}`,
       x: 40 + (blocks.length % 5) * 30,
       y: 40 + (blocks.length % 5) * 30,
-      w: 150,
-      h: 90,
+      w: 160,
+      h: 95,
       color,
       textColor: "#ffffff",
     };
@@ -108,9 +193,12 @@ export default function FloorMapPage() {
         body: JSON.stringify({ name: mapName, width: 1000, height: 620, blocks }),
       });
       if (res.ok) {
-        setToast("Đã lưu sơ đồ 2D!");
-        setTimeout(() => setToast(null), 2500);
+        showToast("Đã lưu Sơ đồ siêu thị 2D!");
+      } else {
+        showToast("Không thể lưu sơ đồ 2D", undefined, { isError: true });
       }
+    } catch {
+      showToast("Lỗi kết nối khi lưu sơ đồ", undefined, { isError: true });
     } finally {
       setSaving(false);
     }
@@ -162,12 +250,16 @@ export default function FloorMapPage() {
 
   return (
     <div className="space-y-4">
+      {/* Header */}
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-2.5 min-w-0 flex-1">
+          <div className="w-10 h-10 rounded-xl bg-[#3A261B] border border-[#593D2D] flex items-center justify-center shrink-0">
+            <MapPin className="w-5 h-5 text-[#F58220]" />
+          </div>
           <input
             value={mapName}
             onChange={(e) => setMapName(e.target.value)}
-            className="text-xl font-bold text-slate-900 bg-transparent border-b border-transparent hover:border-slate-300 focus:border-sky-500 focus:outline-none"
+            className="text-xl sm:text-2xl font-black text-[#FDF6EC] bg-transparent border-b-2 border-transparent hover:border-[#593D2D] focus:border-[#F58220] focus:outline-none min-w-0 flex-1"
           />
         </div>
 
@@ -175,9 +267,9 @@ export default function FloorMapPage() {
           <button
             type="button"
             onClick={() => addBlock()}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700"
+            className="fuji-btn-wood text-xs sm:text-sm px-4 py-2.5 min-h-[42px]"
           >
-            <Plus className="w-4 h-4" />
+            <Plus className="w-4 h-4 text-[#F58220]" />
             <span>Thêm ô mới</span>
           </button>
 
@@ -185,7 +277,7 @@ export default function FloorMapPage() {
             type="button"
             disabled={saving}
             onClick={handleSave}
-            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-sky-600 hover:bg-sky-700 text-white text-xs font-semibold"
+            className="fuji-btn-primary text-xs sm:text-sm px-4 py-2.5 min-h-[42px]"
           >
             <Save className="w-4 h-4" />
             <span>{saving ? "Đang lưu..." : "Lưu sơ đồ"}</span>
@@ -193,21 +285,24 @@ export default function FloorMapPage() {
         </div>
       </div>
 
-      {toast && (
-        <div className="p-2.5 rounded-xl bg-emerald-600 text-white text-xs font-semibold text-center">
-          {toast}
+      {highlightIds.length > 0 && (
+        <div className="fuji-card-soft px-4 py-2.5 text-xs sm:text-sm font-bold text-[#2A1A10] flex items-center gap-2 border-[#F58220]">
+          <span>📍</span>
+          <span>
+            Đang đánh dấu nhấp nháy {highlightIds.length} vị trí được chọn trên sơ đồ
+          </span>
         </div>
       )}
 
       {/* Selected Block Inspector */}
-      <div className="bg-white rounded-2xl border border-slate-200 p-3 flex flex-wrap items-center gap-3">
+      <div className="fuji-card p-3.5 flex flex-wrap items-center gap-3">
         {selected ? (
           <>
             <input
               value={selected.label}
               onChange={(e) => updateSelected({ label: e.target.value })}
               placeholder="Nhãn hiển thị trên ô..."
-              className="rounded-xl border border-slate-300 px-3 py-1.5 text-sm font-medium w-48"
+              className="fuji-input w-52 min-h-[40px] font-bold text-sm"
             />
             <div className="flex items-center gap-1.5">
               {COLOR_PRESETS.map((c) => (
@@ -216,8 +311,10 @@ export default function FloorMapPage() {
                   type="button"
                   onClick={() => updateSelected({ color: c })}
                   className={cn(
-                    "w-6 h-6 rounded-full border-2",
-                    selected.color === c ? "border-slate-900 scale-110" : "border-white"
+                    "w-7 h-7 rounded-full border-2 cursor-pointer transition-transform",
+                    selected.color === c
+                      ? "border-[#2A1A10] scale-110"
+                      : "border-white shadow-xs"
                   )}
                   style={{ backgroundColor: c }}
                 />
@@ -226,23 +323,23 @@ export default function FloorMapPage() {
                 type="color"
                 value={selected.color}
                 onChange={(e) => updateSelected({ color: e.target.value })}
-                className="w-7 h-7 rounded border border-slate-200 p-0.5 cursor-pointer"
+                className="w-8 h-8 rounded-lg border border-[#D9C3AC] p-0.5 cursor-pointer bg-white"
                 title="Chọn màu nền tuỳ ý"
               />
               <input
                 type="color"
                 value={selected.textColor}
                 onChange={(e) => updateSelected({ textColor: e.target.value })}
-                className="w-7 h-7 rounded border border-slate-200 p-0.5 cursor-pointer"
+                className="w-8 h-8 rounded-lg border border-[#D9C3AC] p-0.5 cursor-pointer bg-white"
                 title="Chọn màu chữ"
               />
             </div>
 
-            <div className="ml-auto flex items-center gap-1.5">
+            <div className="ml-auto flex items-center gap-2">
               <button
                 type="button"
                 onClick={duplicateSelected}
-                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200 text-xs font-medium text-slate-600 hover:bg-slate-50"
+                className="inline-flex items-center gap-1 px-3 py-2 rounded-xl border border-[#E6D5C3] bg-[#FAF3E8] text-xs font-bold text-[#2A1A10] hover:bg-[#EFE2D0]"
               >
                 <Copy className="w-3.5 h-3.5" />
                 <span>Nhân bản</span>
@@ -250,7 +347,7 @@ export default function FloorMapPage() {
               <button
                 type="button"
                 onClick={deleteSelected}
-                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-red-50 text-xs font-medium text-red-700 hover:bg-red-100"
+                className="inline-flex items-center gap-1 px-3 py-2 rounded-xl bg-red-50 border border-red-200 text-xs font-bold text-red-700 hover:bg-red-100"
               >
                 <Trash2 className="w-3.5 h-3.5" />
                 <span>Xoá ô</span>
@@ -258,62 +355,212 @@ export default function FloorMapPage() {
             </div>
           </>
         ) : (
-          <div className="text-xs text-slate-500">
-            Bấm vào một ô trên sơ đồ để đổi chữ/màu, kéo để di chuyển, hoặc kéo góc dưới-phải để đổi kích thước.
+          <div className="text-xs sm:text-sm text-[#6B5344] font-medium">
+            Bấm vào một ô trên sơ đồ để sửa nhãn/màu, xem các sản phẩm đang đặt tại ô đó, kéo để di chuyển hoặc kéo góc dưới-phải để đổi kích thước.
           </div>
         )}
       </div>
 
-      {/* 2D Interactive Canvas */}
-      <div className="bg-white rounded-2xl border border-slate-200 overflow-auto p-3">
-        <div
-          onPointerMove={onPointerMoveCanvas}
-          onPointerUp={onPointerUpCanvas}
-          onClick={() => setSelectedId(null)}
-          className="relative select-none rounded-xl border border-dashed border-slate-300"
-          style={{
-            width: 1000,
-            height: 620,
-            backgroundImage:
-              "radial-gradient(#cbd5e1 1px, transparent 1px)",
-            backgroundSize: "20px 20px",
-          }}
-        >
-          {blocks.map((b) => {
-            const isSel = b.id === selectedId;
-            return (
-              <div
-                key={b.id}
-                onPointerDown={(e) => onPointerDownBlock(e, b, "move")}
-                onClick={(e) => e.stopPropagation()}
-                style={{
-                  left: b.x,
-                  top: b.y,
-                  width: b.w,
-                  height: b.h,
-                  backgroundColor: b.color,
-                  color: b.textColor,
-                }}
-                className={cn(
-                  "absolute rounded-xl shadow-sm flex items-center justify-center p-2 text-center font-semibold text-sm cursor-move touch-none",
-                  isSel && "ring-4 ring-slate-900/30 z-10"
-                )}
-              >
-                <span className="pointer-events-none leading-tight break-words">
-                  {b.label}
-                </span>
+      {/* Main Grid: 2D Canvas + Selected Zone Products */}
+      <div className="grid grid-cols-1 xl:grid-cols-3 gap-4 items-start">
+        <div className="xl:col-span-2 fuji-card overflow-auto p-3.5">
+          {loading ? (
+            <div className="h-96 flex items-center justify-center gap-2 text-sm text-[#6B5344]">
+              <Loader2 className="w-6 h-6 animate-spin text-[#F58220]" />
+              <span>Đang tải sơ đồ 2D...</span>
+            </div>
+          ) : (
+            <div
+              onPointerMove={onPointerMoveCanvas}
+              onPointerUp={onPointerUpCanvas}
+              onClick={() => setSelectedId(null)}
+              className="relative select-none rounded-2xl border-2 border-dashed border-[#D9C3AC] bg-[#FAF3E8]"
+              style={{
+                width: 1000,
+                height: 620,
+                backgroundImage:
+                  "radial-gradient(#D9C3AC 1.2px, transparent 1.2px)",
+                backgroundSize: "20px 20px",
+              }}
+            >
+              {blocks.map((b) => {
+                const isSel = b.id === selectedId;
+                const isHighlighted = highlightSet.has(b.id);
+                const count = (productsByZone.get(b.id) ?? []).length;
 
-                {/* Resize Handle */}
-                <div
-                  onPointerDown={(e) => onPointerDownBlock(e, b, "resize")}
-                  className="absolute right-1 bottom-1 w-4 h-4 rounded-sm bg-white/80 hover:bg-white cursor-se-resize shadow"
-                  title="Kéo để đổi kích thước"
-                />
-              </div>
-            );
-          })}
+                return (
+                  <div
+                    key={b.id}
+                    onPointerDown={(e) => onPointerDownBlock(e, b, "move")}
+                    onClick={(e) => e.stopPropagation()}
+                    style={{
+                      left: b.x,
+                      top: b.y,
+                      width: b.w,
+                      height: b.h,
+                      backgroundColor: b.color,
+                      color: b.textColor,
+                    }}
+                    className={cn(
+                      "absolute rounded-xl shadow-md flex flex-col items-center justify-center p-2 text-center font-bold text-sm cursor-move touch-none transition-shadow",
+                      isHighlighted && "animate-pulse ring-4 ring-amber-400 z-20",
+                      isSel && !isHighlighted && "ring-4 ring-[#2A1A10]/45 z-10"
+                    )}
+                  >
+                    {/* Product Count Badge */}
+                    {count > 0 && (
+                      <span className="absolute -top-2 -right-2 px-2 py-0.5 rounded-full bg-[#2C1D14] border-2 border-[#FFFBF5] text-[#FDF6EC] text-[11px] font-black shadow">
+                        {count} SP
+                      </span>
+                    )}
+
+                    {isHighlighted && (
+                      <span className="text-base leading-none mb-0.5">📍</span>
+                    )}
+
+                    <span className="pointer-events-none leading-tight break-words line-clamp-2">
+                      {b.label}
+                    </span>
+
+                    {/* Resize Handle */}
+                    <div
+                      onPointerDown={(e) => onPointerDownBlock(e, b, "resize")}
+                      className="absolute right-1 bottom-1 w-4 h-4 rounded-sm bg-white/85 hover:bg-white cursor-se-resize shadow"
+                      title="Kéo để đổi kích thước"
+                    />
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+
+        {/* Selected Zone Products Panel */}
+        <div className="fuji-card p-4 space-y-3">
+          <div className="flex items-center justify-between gap-2 pb-2.5 border-b border-[#E6D5C3]">
+            <div>
+              <h2 className="font-black text-base text-[#2A1A10]">
+                Sản phẩm đang đặt tại ô này
+              </h2>
+              <p className="text-xs text-[#6B5344]">
+                {selected ? (
+                  <>
+                    Ô: <strong className="text-[#DE6E12]">{selected.label}</strong> ({selectedProducts.length} SP)
+                  </>
+                ) : (
+                  "Chọn 1 ô trên sơ đồ để xem danh sách SP"
+                )}
+              </p>
+            </div>
+          </div>
+
+          {!selected ? (
+            <div className="py-10 text-center text-xs text-[#6B5344]">
+              Bấm vào bất kỳ tủ/kệ nào trên sơ đồ để xem các sản phẩm đang gắn tại vị trí đó.
+            </div>
+          ) : selectedProducts.length === 0 ? (
+            <div className="py-10 text-center text-xs text-[#6B5344]">
+              Chưa có sản phẩm nào được gắn vào ô <strong>{selected.label}</strong>.
+            </div>
+          ) : (
+            <div className="space-y-2.5 max-h-[520px] overflow-y-auto pr-1">
+              {selectedProducts.map((prod) => {
+                const activeQty = (prod.batches ?? []).reduce(
+                  (s, b) => s + b.quantity,
+                  0
+                );
+                return (
+                  <div
+                    key={prod.id}
+                    className="fuji-card-soft p-3 flex items-center gap-3"
+                  >
+                    {prod.imageData ? (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setZoomedImage({
+                            src: prod.imageData!,
+                            title: `${prod.barcode} — ${prod.name?.trim() || "Chưa đặt tên"}`,
+                          })
+                        }
+                        className="relative w-12 h-12 rounded-xl overflow-hidden border border-[#D9C3AC] bg-white shrink-0 group"
+                        title="Bấm phóng to ảnh"
+                      >
+                        {/* eslint-disable-next-line @next/next/no-img-element */}
+                        <img
+                          src={prod.imageData}
+                          alt={prod.name || prod.barcode}
+                          className="w-full h-full object-cover group-hover:scale-105 transition-transform"
+                        />
+                        <span className="absolute bottom-0.5 right-0.5 p-0.5 rounded bg-black/60 text-white">
+                          <ZoomIn className="w-2.5 h-2.5" />
+                        </span>
+                      </button>
+                    ) : (
+                      <div className="w-12 h-12 rounded-xl border border-dashed border-[#D9C3AC] bg-white flex items-center justify-center text-[#6B5344]/50 shrink-0">
+                        <Package className="w-5 h-5" />
+                      </div>
+                    )}
+
+                    <div className="min-w-0 flex-1">
+                      <div className="font-mono text-sm font-black text-[#2A1A10] truncate">
+                        {prod.barcode}
+                      </div>
+                      <div className="text-xs font-semibold text-[#6B5344] truncate">
+                        {prod.name?.trim() ? prod.name : "Chưa đặt tên"}
+                      </div>
+                    </div>
+
+                    {activeQty > 0 && (
+                      <span className="px-2 py-0.5 rounded-full bg-[#4DA32F]/15 text-[#3E8724] text-xs font-extrabold shrink-0">
+                        Tồn: {activeQty}
+                      </span>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          )}
         </div>
       </div>
+
+      {/* Image Zoom Modal */}
+      {zoomedImage && (
+        <div
+          className="fixed inset-0 z-50 bg-black/85 flex items-center justify-center p-4"
+          onClick={() => setZoomedImage(null)}
+        >
+          <button
+            type="button"
+            onClick={() => setZoomedImage(null)}
+            className="absolute top-4 right-4 p-2.5 rounded-full bg-white/15 text-white hover:bg-white/25"
+            aria-label="Đóng ảnh"
+          >
+            <X className="w-6 h-6" />
+          </button>
+          {/* eslint-disable-next-line @next/next/no-img-element */}
+          <img
+            src={zoomedImage.src}
+            alt={zoomedImage.title}
+            className="max-w-full max-h-[85vh] rounded-2xl object-contain shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          />
+        </div>
+      )}
     </div>
+  );
+}
+
+export default function FloorMapPage() {
+  return (
+    <Suspense
+      fallback={
+        <div className="fuji-card p-10 text-center text-sm text-[#6B5344]">
+          Đang tải Sơ đồ siêu thị 2D...
+        </div>
+      }
+    >
+      <FloorMapInner />
+    </Suspense>
   );
 }

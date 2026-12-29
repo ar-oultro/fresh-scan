@@ -1,11 +1,14 @@
 import { NextResponse } from "next/server";
+import { Prisma } from "@prisma/client";
 import { z } from "zod";
 import { prisma } from "@/lib/prisma";
 
 const quickCreateSchema = z.object({
-  barcode: z.string().min(1, "Thiếu mã vạch"),
-  name: z.string().min(1, "Thiếu tên sản phẩm"),
+  barcode: z.string().trim().min(1, "Thiếu mã vạch"),
+  name: z.string().optional().nullable(),
   internalCode: z.string().optional().nullable(),
+  imageData: z.string().optional().nullable(),
+  mapZoneIds: z.array(z.string()).optional().default([]),
   supplierId: z.string().optional().nullable(),
   supplierName: z.string().optional().nullable(),
   alertDaysBefore: z.coerce.number().int().min(0).default(7),
@@ -36,16 +39,23 @@ export async function POST(req: Request) {
       ? await prisma.supplier.findUnique({ where: { id: data.supplierId } })
       : null;
 
+    const cleanZones = Array.from(
+      new Set(data.mapZoneIds.map((zId) => zId.trim()).filter(Boolean))
+    );
+
     const product = await prisma.product.create({
       data: {
         barcode: data.barcode.trim(),
-        name: data.name.trim(),
+        name: data.name?.trim() || null,
         internalCode: data.internalCode?.trim() || null,
+        imageData: data.imageData || null,
+        mapZoneId: cleanZones[0] ?? null,
+        mapZoneIds: cleanZones as Prisma.InputJsonValue,
         supplierId: sup?.id ?? null,
         supplierName: sup?.name ?? (data.supplierName?.trim() || null),
         alertDaysBefore: data.alertDaysBefore ?? sup?.alertDaysBefore ?? 7,
         defaultHandlingRuleId: data.defaultHandlingRuleId || null,
-        customData: (data.customData ?? {}) as object,
+        customData: (data.customData ?? {}) as Prisma.InputJsonValue,
         ...(data.initialBatch
           ? {
               batches: {
@@ -74,9 +84,18 @@ export async function POST(req: Request) {
 
     return NextResponse.json({ product }, { status: 201 });
   } catch (error) {
+    if (
+      error instanceof Prisma.PrismaClientKnownRequestError &&
+      error.code === "P2002"
+    ) {
+      return NextResponse.json(
+        { error: "Mã vạch sản phẩm đã tồn tại" },
+        { status: 409 }
+      );
+    }
     console.error("POST /api/products/quick error:", error);
     return NextResponse.json(
-      { error: "Không thể tạo sản phẩm (có thể mã vạch đã tồn tại)" },
+      { error: "Không thể tạo sản phẩm" },
       { status: 500 }
     );
   }

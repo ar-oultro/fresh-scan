@@ -1,15 +1,23 @@
 @import "tailwindcss";
-@custom-variant dark (&:where(.dark, .dark *));
 
 :root {
-  --background: #f8fafc;
-  --foreground: #0f172a;
-}
-
-.dark {
-  --background: #020617;
-  --foreground: #f1f5f9;
-  color-scheme: dark;
+  --background: #231710;
+  --foreground: #FDF6EC;
+  --fuji-wood-dark: #231710;
+  --fuji-wood-mid: #2E1F16;
+  --fuji-wood-sidebar: #2C1D14;
+  --fuji-cream: #FFFBF5;
+  --fuji-cream-soft: #FAF3E8;
+  --fuji-border: #E6D5C3;
+  --fuji-text: #2A1A10;
+  --fuji-text-muted: #6B5344;
+  --fuji-green: #4DA32F;
+  --fuji-green-hover: #3E8724;
+  --fuji-orange: #F58220;
+  --fuji-orange-hover: #DE6E12;
+  --fuji-red: #DC2626;
+  --fuji-bg-opacity: 0.18;
+  --fuji-bg-blur: 6px;
 }
 
 @theme inline {
@@ -19,10 +27,12 @@
   --font-mono: var(--font-geist-mono);
 }
 
+html,
 body {
-  background: var(--background);
+  background: linear-gradient(160deg, #231710 0%, #2E1F16 55%, #231710 100%);
   color: var(--foreground);
   font-family: var(--font-sans), system-ui, -apple-system, sans-serif;
+  color-scheme: light;
 }
 
 /* Chạy ngang mượt trên điện thoại, không bóp xuống dòng nội dung ô bảng */
@@ -31,42 +41,178 @@ table td {
   white-space: nowrap;
 }
 
-/* Tự động đồng bộ màu tối gọn nhẹ cho các thẻ card, bảng, input khi bật Dark Mode */
-.dark .bg-white {
-  background-color: #0f172a;
+@layer base {
+  button,
+  [role="button"],
+  a.fuji-btn-primary,
+  a.fuji-btn-green,
+  a.fuji-btn-wood {
+    border-radius: 1rem;
+    transition-property: all;
+    transition-duration: 150ms;
+    transition-timing-function: cubic-bezier(0.4, 0, 0.2, 1);
+  }
+
+  button:not(:disabled):active,
+  [role="button"]:not([aria-disabled="true"]):active {
+    transform: scale(0.97);
+  }
 }
-.dark .bg-slate-50 {
-  background-color: #020617;
+
+@layer components {
+  .fuji-card {
+    background-color: #FFFBF5;
+    color: #2A1A10;
+    border: 1px solid #E6D5C3;
+    border-radius: 1.25rem;
+    box-shadow:
+      0 10px 25px -5px rgba(24, 13, 7, 0.28),
+      0 4px 10px -4px rgba(42, 26, 16, 0.14);
+  }
+
+  .fuji-card-soft {
+    background-color: #FAF3E8;
+    color: #2A1A10;
+    border: 1px solid #E6D5C3;
+    border-radius: 1rem;
+  }
+
+  .fuji-btn-primary {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.5rem;
+    min-height: 48px;
+    padding: 0.75rem 1.25rem;
+    border-radius: 1rem;
+    font-weight: 700;
+    color: #ffffff;
+    background: linear-gradient(135deg, #F58220 0%, #DE6E12 100%);
+    box-shadow: 0 6px 16px -3px rgba(245, 130, 32, 0.42);
+    transition: all 150ms cubic-bezier(0.4, 0, 0.2, 1);
+    cursor: pointer;
+  }
+
+  .fuji-btn-primary:hover:not(:disabled) {
+    background: linear-gradient(135deg, #DE6E12 0%, #C75D0A 100%);
+    box-shadow: 0 8px 20px -3px rgba(222, 110, 18, 0.5);
+  }
+
+  .fuji-btn-primary:active:not(:disabled) {
+    transform: scale(0.95);
+  }
+
+  .fuji-btn-primary:disabled {
+    opacity: 0.55;
+    cursor: not-allowed;
+  }
+
+  .fuji-btn-green {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.5rem;
+    min-height: 48px;
+    padding: 0.75rem 1.25rem;
+    border-radius: 1rem;
+    font-weight: 700;
+    color: #ffffff;
+    background-color: #4DA32F;
+    box-shadow: 0 6px 16px -3px rgba(77, 163, 47, 0.38);
+    transition: all 150ms cubic-bezier(0.4, 0, 0.2, 1);
+    cursor: pointer;
+  }
+
+  .fuji-btn-green:hover:not(:disabled) {
+    background-color: #3E8724;
+    box-shadow: 0 8px 20px -3px rgba(62, 135, 36, 0.45);
+  }
+
+  .fuji-btn-green:active:not(:disabled) {
+    transform: scale(0.95);
+  }
+
+  .fuji-btn-green:disabled {
+    opacity: 0.55;
+    cursor: not-allowed;
+  }
+
+  .fuji-btn-wood {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.5rem;
+    min-height: 48px;
+    padding: 0.75rem 1.25rem;
+    border-radius: 1rem;
+    font-weight: 700;
+    color: #FDF6EC;
+    background-color: #3A261B;
+    border: 1px solid #593D2D;
+    box-shadow: 0 4px 12px -2px rgba(20, 11, 6, 0.35);
+    transition: all 150ms cubic-bezier(0.4, 0, 0.2, 1);
+    cursor: pointer;
+  }
+
+  .fuji-btn-wood:hover:not(:disabled) {
+    background-color: #4A3123;
+  }
+
+  .fuji-btn-wood:active:not(:disabled) {
+    transform: scale(0.95);
+  }
+
+  .fuji-btn-wood:disabled {
+    opacity: 0.55;
+    cursor: not-allowed;
+  }
+
+  .fuji-input {
+    width: 100%;
+    min-height: 46px;
+    padding: 0.625rem 0.875rem;
+    border-radius: 0.875rem;
+    border: 1.5px solid #D9C3AC;
+    background-color: #FFFFFF;
+    color: #2A1A10;
+    font-size: 0.95rem;
+    transition: border-color 150ms ease, box-shadow 150ms ease;
+  }
+
+  .fuji-input:focus {
+    outline: none;
+    border-color: #F58220;
+    box-shadow: 0 0 0 3px rgba(245, 130, 32, 0.22);
+  }
 }
-.dark .border-slate-200,
-.dark .border-slate-300,
-.dark .border-slate-100,
-.dark .divide-slate-100 > :not(:last-child) {
-  border-color: #1e293b;
+
+/* Hỗ trợ cỡ nút toàn cục và chế độ kho lạnh đeo găng tay */
+html[data-button-size="large"] .fuji-btn-primary,
+html[data-button-size="large"] .fuji-btn-green,
+html[data-button-size="large"] .fuji-btn-wood {
+  min-height: 52px;
+  padding: 0.85rem 1.35rem;
+  font-size: 1rem;
 }
-.dark .text-slate-900 {
-  color: #f8fafc;
+
+html[data-button-size="xl"] .fuji-btn-primary,
+html[data-button-size="xl"] .fuji-btn-green,
+html[data-button-size="xl"] .fuji-btn-wood {
+  min-height: 60px;
+  padding: 1rem 1.5rem;
+  font-size: 1.075rem;
 }
-.dark .text-slate-800 {
-  color: #e2e8f0;
+
+html[data-cold-room="true"] .fuji-btn-primary,
+html[data-cold-room="true"] .fuji-btn-green,
+html[data-cold-room="true"] .fuji-btn-wood {
+  min-height: 62px;
+  padding: 1rem 1.6rem;
+  font-size: 1.1rem;
+  letter-spacing: 0.01em;
 }
-.dark .text-slate-700 {
-  color: #cbd5e1;
-}
-.dark .text-slate-600 {
-  color: #94a3b8;
-}
-.dark .text-slate-500 {
-  color: #94a3b8;
-}
-.dark .hover\:bg-slate-50:hover,
-.dark .hover\:bg-slate-100:hover {
-  background-color: #1e293b;
-}
-.dark input,
-.dark select,
-.dark textarea {
-  background-color: #0f172a;
-  color: #f8fafc;
-  border-color: #334155;
+
+html[data-cold-room="true"] .fuji-input {
+  min-height: 54px;
+  font-size: 1.05rem;
 }

@@ -25,7 +25,8 @@ model User {
 
 model Supplier {
   id              String    @id @default(cuid())
-  name            String    @unique
+  code            String?   @unique
+  name            String
   phone           String?
   supportsReturn  Boolean   @default(true) // Có hỗ trợ hàng không?
   alertDaysBefore Int       @default(7)    // Báo date trước bao nhiêu ngày?
@@ -35,6 +36,8 @@ model Supplier {
   updatedAt       DateTime  @updatedAt
 
   products        Product[]
+
+  @@index([name])
 }
 
 model HandlingRule {
@@ -69,7 +72,8 @@ model Product {
   id                    String        @id @default(cuid())
   barcode               String        @unique
   internalCode          String?
-  name                  String
+  name                  String?
+  imageData             String?       // Ảnh đại diện WebP nén (data:image/webp;base64,...)
   supplierName          String?
   supplierId            String?
   supplier              Supplier?     @relation(fields: [supplierId], references: [id], onDelete: SetNull)
@@ -77,6 +81,7 @@ model Product {
   defaultHandlingRuleId String?
   defaultHandlingRule   HandlingRule? @relation(fields: [defaultHandlingRuleId], references: [id], onDelete: SetNull)
   mapZoneId             String?
+  mapZoneIds            Json          @default("[]") // Danh sách nhiều vị trí trên Sơ đồ 2D
   customData            Json          @default("{}")
   createdAt             DateTime      @default(now())
   updatedAt             DateTime      @updatedAt
@@ -131,20 +136,58 @@ model PendingItem {
 }
 
 model CustomField {
-  id          String   @id @default(cuid())
-  scope       String   @default("PRODUCT") // PRODUCT | PENDING | HANDLING_RULE | SUPPLIER | USER
-  key         String
-  label       String
-  fieldType   String   @default("TEXT") // TEXT | NUMBER | DATE | SELECT
-  options     Json?
-  showOnScan  Boolean  @default(true)
-  showInTable Boolean  @default(true)
-  sortOrder   Int      @default(0)
-  createdAt   DateTime @default(now())
-  updatedAt   DateTime @updatedAt
+  id           String   @id @default(cuid())
+  scope        String   @default("PRODUCT") // CATALOG | PRODUCT | PENDING | HANDLING_RULE | SUPPLIER | USER
+  key          String
+  label        String
+  fieldType    String   @default("TEXT") // TEXT | LONG_TEXT | RICH_TEXT | NUMBER | DATE | DATETIME | SELECT | MULTI_SELECT | BOOLEAN | IMAGE | MAP_ZONES | CURRENCY | PHONE | BARCODE | MFG_DURATION
+  options      Json?
+  config       Json     @default("{}")
+  defaultValue String?
+  isSystem     Boolean  @default(false)
+  isKey        Boolean  @default(false)
+  isRequired   Boolean  @default(false)
+  showOnScan   Boolean  @default(true)
+  showInTable  Boolean  @default(true)
+  sortOrder    Int      @default(0)
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
 
   @@unique([scope, key])
   @@index([scope, sortOrder])
+}
+
+model AuditLog {
+  id         String   @id @default(cuid())
+  action     String   // BATCH_SOLD_OUT | BATCH_PULL | BATCH_CREATE | BATCH_MERGE | PRODUCT_DELETE | PENDING_UPDATE | IMPORT
+  entityType String   // BATCH | PRODUCT | PENDING | SUPPLIER | SYSTEM
+  entityId   String?
+  summary    String
+  beforeData Json?
+  afterData  Json?
+  undone     Boolean  @default(false)
+  createdAt  DateTime @default(now())
+
+  @@index([createdAt])
+  @@index([entityType, entityId])
+}
+
+model AppSetting {
+  id               String   @id @default("default")
+  storeName        String   @default("FujiMart — Fresh Everyday")
+  branchName       String   @default("Khu Đông – Mát")
+  bgOpacity        Float    @default(0.18)
+  bgBlur           Int      @default(6)
+  buttonSize       String   @default("large") // normal | large | xl
+  coldRoomMode     Boolean  @default(false)
+  defaultAlertDays Int      @default(7)
+  soundEnabled     Boolean  @default(true)
+  vibrateEnabled   Boolean  @default(true)
+  autoMergeSameExp Boolean  @default(true)
+  barcodeFormats   Json     @default("[\"ean_13\",\"ean_8\",\"upc_a\",\"upc_e\",\"code_128\",\"itf\",\"qr_code\"]")
+  disableAuth      Boolean  @default(true)
+  extra            Json     @default("{}")
+  updatedAt        DateTime @updatedAt
 }
 
 model FloorMap {

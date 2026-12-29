@@ -1,9 +1,11 @@
 import { NextResponse } from "next/server";
+import { Prisma } from "@prisma/client";
 import { z } from "zod";
 import { prisma } from "@/lib/prisma";
 
 const supplierSchema = z.object({
-  name: z.string().min(1, "Thiếu tên nhà cung cấp"),
+  code: z.string().optional().nullable(),
+  name: z.string().trim().min(1, "Thiếu tên nhà cung cấp"),
   phone: z.string().optional().nullable(),
   supportsReturn: z.boolean().default(true),
   alertDaysBefore: z.coerce.number().int().min(0).default(7),
@@ -11,16 +13,31 @@ const supplierSchema = z.object({
   customData: z.record(z.string(), z.unknown()).optional(),
 });
 
-export async function GET() {
+export async function GET(req: Request) {
   try {
+    const { searchParams } = new URL(req.url);
+    const q = searchParams.get("q")?.trim();
+
     const items = await prisma.supplier.findMany({
+      where: q
+        ? {
+            OR: [
+              { code: { contains: q, mode: "insensitive" } },
+              { name: { contains: q, mode: "insensitive" } },
+              { phone: { contains: q, mode: "insensitive" } },
+            ],
+          }
+        : undefined,
       include: { _count: { select: { products: true } } },
-      orderBy: { name: "asc" },
+      orderBy: [{ code: "asc" }, { name: "asc" }],
     });
     return NextResponse.json({ items });
   } catch (error) {
     console.error("GET /api/suppliers error:", error);
-    return NextResponse.json({ error: "Không thể tải danh sách NCC" }, { status: 500 });
+    return NextResponse.json(
+      { error: "Không thể tải danh sách NCC" },
+      { status: 500 }
+    );
   }
 }
 
@@ -33,23 +50,37 @@ export async function POST(req: Request) {
         { status: 400 }
       );
     }
+
     const d = parsed.data;
+    const cleanCode = d.code?.trim() || null;
+
     const item = await prisma.supplier.create({
       data: {
+        code: cleanCode,
         name: d.name.trim(),
         phone: d.phone?.trim() || null,
         supportsReturn: d.supportsReturn,
         alertDaysBefore: d.alertDaysBefore,
         note: d.note?.trim() || null,
-        customData: (d.customData ?? {}) as object,
+        customData: (d.customData ?? {}) as Prisma.InputJsonValue,
       },
       include: { _count: { select: { products: true } } },
     });
+
     return NextResponse.json({ item }, { status: 201 });
   } catch (error) {
+    if (
+      error instanceof Prisma.PrismaClientKnownRequestError &&
+      error.code === "P2002"
+    ) {
+      return NextResponse.json(
+        { error: "Mã nhà cung cấp đã tồn tại trong hệ thống" },
+        { status: 409 }
+      );
+    }
     console.error("POST /api/suppliers error:", error);
     return NextResponse.json(
-      { error: "Không thể tạo NCC (có thể tên NCC đã tồn tại)" },
+      { error: "Không thể tạo nhà cung cấp" },
       { status: 500 }
     );
   }

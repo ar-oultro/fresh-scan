@@ -1,9 +1,29 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
-import { Columns3, Download, Pencil, Plus, Search, Trash2, Upload } from "lucide-react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import Link from "next/link";
+import {
+  ArchiveRestore,
+  CheckCircle2,
+  Columns3,
+  Download,
+  Filter,
+  Loader2,
+  MapPin,
+  Package,
+  Pencil,
+  Plus,
+  Search,
+  Trash2,
+  Upload,
+  X,
+  ZoomIn,
+} from "lucide-react";
 import * as XLSX from "xlsx";
-import { CustomFieldsModal, type CustomFieldItem } from "@/components/products/CustomFieldsModal";
+import { DynamicFieldDisplay } from "@/components/fields/DynamicFieldDisplay";
+import { FloorMapPreviewModal } from "@/components/map/FloorMapPreviewModal";
+import type { FloorMapDto } from "@/components/scan/types";
+import { useSettings } from "@/components/settings/SettingsContext";
 import {
   calcAlertDateInfo,
   cn,
@@ -20,27 +40,53 @@ interface SupplierRef {
   alertDaysBefore: number;
 }
 
+interface CustomFieldItem {
+  id: string;
+  key: string;
+  label: string;
+  fieldType: string;
+  options?: unknown;
+  showOnScan: boolean;
+  showInTable: boolean;
+}
+
+interface BatchRef {
+  id: string;
+  mfgDate: string | null;
+  expDate: string;
+  quantity: number;
+  status?: string;
+  handlingRuleId?: string | null;
+  handlingRule?: { id: string; name: string; color: string } | null;
+}
+
 interface ProductRow {
   id: string;
   barcode: string;
   internalCode: string | null;
-  name: string;
+  name: string | null;
+  imageData?: string | null;
   supplierId: string | null;
   supplierName: string | null;
   supplier: SupplierRef | null;
   alertDaysBefore: number;
   defaultHandlingRuleId: string | null;
   defaultHandlingRule: { id: string; name: string; color: string } | null;
+  mapZoneId?: string | null;
+  mapZoneIds?: unknown;
   customData: Record<string, unknown>;
   createdAt: string;
   updatedAt: string;
-  batches: { id: string; mfgDate: string | null; expDate: string; quantity: number }[];
+  batches: BatchRef[];
 }
 
 interface RuleOption {
   id: string;
   name: string;
+  color?: string;
 }
+
+type UrgencyFilter = "ALL" | "EXPIRED" | "DUE_TODAY" | "LTE_3" | "LTE_7";
 
 const EMPTY_FORM = {
   barcode: "",
@@ -53,50 +99,219 @@ const EMPTY_FORM = {
   customData: {} as Record<string, string>,
 };
 
+function getProductZoneIds(p: ProductRow): string[] {
+  const list = Array.isArray(p.mapZoneIds)
+    ? p.mapZoneIds.map((x) => String(x)).filter(Boolean)
+    : [];
+  if (p.mapZoneId && !list.includes(p.mapZoneId)) {
+    list.unshift(p.mapZoneId);
+  }
+  return list;
+}
+
 export default function ProductsPage() {
+  const { settings, showToast } = useSettings();
+
   const [items, setItems] = useState<ProductRow[]>([]);
   const [fields, setFields] = useState<CustomFieldItem[]>([]);
   const [rules, setRules] = useState<RuleOption[]>([]);
   const [suppliers, setSuppliers] = useState<SupplierRef[]>([]);
+  const [floorMap, setFloorMap] = useState<FloorMapDto | null>(null);
+
   const [query, setQuery] = useState("");
+  const [urgencyFilter, setUrgencyFilter] = useState<UrgencyFilter>("ALL");
+  const [supplierFilter, setSupplierFilter] = useState("");
+  const [zoneFilter, setZoneFilter] = useState("");
+  const [ruleFilter, setRuleFilter] = useState("");
+
+  const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [loading, setLoading] = useState(true);
-  const [showFieldsModal, setShowFieldsModal] = useState(false);
+  const [busyBatchId, setBusyBatchId] = useState<string | null>(null);
+  const [bulkBusy, setBulkBusy] = useState(false);
+
   const [showForm, setShowForm] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [form, setForm] = useState(EMPTY_FORM);
   const [message, setMessage] = useState<string | null>(null);
+
+  const [zoomedImage, setZoomedImage] = useState<{ src: string; title: string } | null>(null);
+  const [mapPreview, setMapPreview] = useState<{
+    zoneIds: string[];
+    product: { barcode: string; name?: string | null; imageData?: string | null };
+  } | null>(null);
+
   const fileRef = useRef<HTMLInputElement | null>(null);
 
-  const loadAll = async (q = query) => {
+  const loadAll = useCallback(async () => {
     setLoading(true);
     try {
-      const [pRes, fRes, rRes, sRes] = await Promise.all([
-        fetch(`/api/products?q=${encodeURIComponent(q)}`),
+      const [pRes, fRes, rRes, sRes, mRes] = await Promise.all([
+        fetch("/api/products?hasActiveBatches=true", { cache: "no-store" }),
         fetch("/api/custom-fields?scope=PRODUCT"),
         fetch("/api/handling-rules"),
         fetch("/api/suppliers"),
+        fetch("/api/floor-map"),
       ]);
-      const [pData, fData, rData, sData] = await Promise.all([
+      const [pData, fData, rData, sData, mData] = await Promise.all([
         pRes.json(),
         fRes.json(),
         rRes.json(),
         sRes.json(),
+        mRes.json(),
       ]);
-      if (pRes.ok) setItems(pData.items ?? []);
+      if (pRes.ok) {
+        const rawItems: ProductRow[] = pData.items ?? [];
+        setItems(rawItems.filter((p) => Array.isArray(p.batches) && p.batches.length > 0));
+      }
       if (fRes.ok) setFields(fData.items ?? []);
       if (rRes.ok) setRules(rData.items ?? []);
       if (sRes.ok) setSuppliers(sData.items ?? []);
+      if (mRes.ok) setFloorMap(mData.map ?? null);
+    } catch {
+      showToast("Không thể tải dữ liệu Theo dõi HSD", undefined, { isError: true });
     } finally {
       setLoading(false);
     }
-  };
+  }, [showToast]);
 
   useEffect(() => {
-    void loadAll("");
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+    let active = true;
+    Promise.resolve().then(() => {
+      if (active) void loadAll();
+    });
+    return () => {
+      active = false;
+    };
+  }, [loadAll]);
 
-  const visibleFields = fields.filter((f) => f.showInTable);
+  const mapBlocks = useMemo(() => floorMap?.blocks ?? [], [floorMap]);
+  const blockMap = useMemo(() => {
+    const m = new Map<string, { id: string; label: string; color: string }>();
+    for (const b of mapBlocks) m.set(b.id, b);
+    return m;
+  }, [mapBlocks]);
+
+  const visibleFields = useMemo(
+    () => fields.filter((f) => f.showInTable),
+    [fields]
+  );
+
+  // Pre-filter by non-urgency filters to compute accurate urgency pill counts
+  const baseFilteredItems = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    return items.filter((p) => {
+      if (q) {
+        const matchText =
+          p.barcode.toLowerCase().includes(q) ||
+          (p.name ?? "").toLowerCase().includes(q) ||
+          (p.internalCode ?? "").toLowerCase().includes(q) ||
+          (p.supplier?.name ?? p.supplierName ?? "").toLowerCase().includes(q);
+        if (!matchText) return false;
+      }
+
+      if (supplierFilter) {
+        const supName = p.supplier?.name ?? p.supplierName ?? "";
+        if (p.supplierId !== supplierFilter && supName !== supplierFilter) {
+          return false;
+        }
+      }
+
+      if (zoneFilter) {
+        const zones = getProductZoneIds(p);
+        if (zoneFilter === "__NONE__") {
+          if (zones.length > 0) return false;
+        } else if (!zones.includes(zoneFilter)) {
+          return false;
+        }
+      }
+
+      if (ruleFilter) {
+        const nearestRuleId = p.batches[0]?.handlingRuleId ?? p.defaultHandlingRuleId ?? "";
+        if (ruleFilter === "__NONE__") {
+          if (nearestRuleId) return false;
+        } else if (nearestRuleId !== ruleFilter) {
+          return false;
+        }
+      }
+
+      return true;
+    });
+  }, [items, query, supplierFilter, zoneFilter, ruleFilter]);
+
+  const urgencyCounts = useMemo(() => {
+    let expired = 0;
+    let dueToday = 0;
+    let lte3 = 0;
+    let lte7 = 0;
+    for (const p of baseFilteredItems) {
+      const nearest = p.batches[0];
+      if (!nearest) continue;
+      const daysLeft = daysUntilExpiry(nearest.expDate);
+      const alertDays =
+        p.supplier?.alertDaysBefore ?? p.alertDaysBefore ?? settings.defaultAlertDays;
+      if (daysLeft < 0) expired += 1;
+      if (daysLeft <= alertDays) dueToday += 1;
+      if (daysLeft <= 3) lte3 += 1;
+      if (daysLeft <= 7) lte7 += 1;
+    }
+    return {
+      ALL: baseFilteredItems.length,
+      EXPIRED: expired,
+      DUE_TODAY: dueToday,
+      LTE_3: lte3,
+      LTE_7: lte7,
+    };
+  }, [baseFilteredItems, settings.defaultAlertDays]);
+
+  const filteredItems = useMemo(() => {
+    if (urgencyFilter === "ALL") return baseFilteredItems;
+    return baseFilteredItems.filter((p) => {
+      const nearest = p.batches[0];
+      if (!nearest) return false;
+      const daysLeft = daysUntilExpiry(nearest.expDate);
+      const alertDays =
+        p.supplier?.alertDaysBefore ?? p.alertDaysBefore ?? settings.defaultAlertDays;
+      switch (urgencyFilter) {
+        case "EXPIRED":
+          return daysLeft < 0;
+        case "DUE_TODAY":
+          return daysLeft <= alertDays;
+        case "LTE_3":
+          return daysLeft <= 3;
+        case "LTE_7":
+          return daysLeft <= 7;
+        default:
+          return true;
+      }
+    });
+  }, [baseFilteredItems, urgencyFilter, settings.defaultAlertDays]);
+
+  const filteredIdSet = useMemo(
+    () => new Set(filteredItems.map((i) => i.id)),
+    [filteredItems]
+  );
+
+  const activeSelectedIds = useMemo(
+    () => selectedIds.filter((id) => filteredIdSet.has(id)),
+    [selectedIds, filteredIdSet]
+  );
+
+  const allSelected =
+    filteredItems.length > 0 && activeSelectedIds.length === filteredItems.length;
+
+  const toggleSelectAll = () => {
+    if (allSelected) {
+      setSelectedIds([]);
+    } else {
+      setSelectedIds(filteredItems.map((p) => p.id));
+    }
+  };
+
+  const toggleSelectOne = (id: string) => {
+    setSelectedIds((prev) =>
+      prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]
+    );
+  };
 
   const handleSupplierSelect = (supId: string) => {
     const sup = suppliers.find((s) => s.id === supId);
@@ -121,7 +336,11 @@ export default function ProductsPage() {
       setShowForm(false);
       setEditingId(null);
       setForm(EMPTY_FORM);
+      showToast(editingId ? "Đã cập nhật sản phẩm!" : "Đã thêm sản phẩm!");
       await loadAll();
+    } else {
+      const err = await res.json().catch(() => ({}));
+      showToast(err.error || "Không thể lưu sản phẩm", undefined, { isError: true });
     }
   };
 
@@ -131,7 +350,7 @@ export default function ProductsPage() {
     for (const f of fields) customStrings[f.key] = String(p.customData?.[f.key] ?? "");
     setForm({
       barcode: p.barcode,
-      name: p.name,
+      name: p.name ?? "",
       internalCode: p.internalCode ?? "",
       supplierId: p.supplierId ?? "",
       supplierName: p.supplier?.name ?? p.supplierName ?? "",
@@ -144,27 +363,137 @@ export default function ProductsPage() {
 
   const handleDelete = async (id: string) => {
     if (!confirm("Xoá sản phẩm và toàn bộ lô liên quan?")) return;
-    await fetch(`/api/products/${id}`, { method: "DELETE" });
-    await loadAll();
+    const res = await fetch(`/api/products/${id}`, { method: "DELETE" });
+    if (res.ok) {
+      showToast("Đã xoá sản phẩm");
+      await loadAll();
+    }
   };
 
-  const handleExportExcel = () => {
-    const rows = items.map((p) => {
+  const handleSoldOutBatch = async (p: ProductRow, batch: BatchRef) => {
+    setBusyBatchId(batch.id);
+    try {
+      const res = await fetch(`/api/batches/${batch.id}/sold-out`, {
+        method: "PATCH",
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        showToast(data.error || "Không thể báo bán hết", undefined, { isError: true });
+        return;
+      }
+      showToast(`Đã báo bán hết lô ${p.barcode}`, data.auditLogId);
+      await loadAll();
+    } catch {
+      showToast("Lỗi kết nối khi báo bán hết", undefined, { isError: true });
+    } finally {
+      setBusyBatchId(null);
+    }
+  };
+
+  const handlePullBatch = async (p: ProductRow, batch: BatchRef) => {
+    setBusyBatchId(batch.id);
+    try {
+      const res = await fetch(`/api/batches/${batch.id}/pull`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ quantity: batch.quantity }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        showToast(data.error || "Không thể thu hàng", undefined, { isError: true });
+        return;
+      }
+      showToast(
+        `Đã thu ${batch.quantity} SP ${p.barcode} sang Hàng chờ xử lý`,
+        data.auditLogId
+      );
+      await loadAll();
+    } catch {
+      showToast("Lỗi kết nối khi thu hàng", undefined, { isError: true });
+    } finally {
+      setBusyBatchId(null);
+    }
+  };
+
+  const handleBulkSoldOut = async () => {
+    const targets = filteredItems.filter(
+      (p) => activeSelectedIds.includes(p.id) && p.batches[0]
+    );
+    if (targets.length === 0) return;
+    setBulkBusy(true);
+    try {
+      const results = await Promise.all(
+        targets.map(async (p) => {
+          const res = await fetch(`/api/batches/${p.batches[0].id}/sold-out`, {
+            method: "PATCH",
+          });
+          return res.ok;
+        })
+      );
+      const okCount = results.filter(Boolean).length;
+      setSelectedIds([]);
+      showToast(`Đã báo bán hết ${okCount}/${targets.length} lô gần nhất`);
+      await loadAll();
+    } catch {
+      showToast("Lỗi khi báo bán hết hàng loạt", undefined, { isError: true });
+    } finally {
+      setBulkBusy(false);
+    }
+  };
+
+  const handleBulkPull = async () => {
+    const targets = filteredItems.filter(
+      (p) => activeSelectedIds.includes(p.id) && p.batches[0]
+    );
+    if (targets.length === 0) return;
+    setBulkBusy(true);
+    try {
+      const results = await Promise.all(
+        targets.map(async (p) => {
+          const b = p.batches[0];
+          const res = await fetch(`/api/batches/${b.id}/pull`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ quantity: b.quantity }),
+          });
+          return res.ok;
+        })
+      );
+      const okCount = results.filter(Boolean).length;
+      setSelectedIds([]);
+      showToast(`Đã thu ${okCount}/${targets.length} lô sang Hàng chờ xử lý`);
+      await loadAll();
+    } catch {
+      showToast("Lỗi khi thu hàng loạt", undefined, { isError: true });
+    } finally {
+      setBulkBusy(false);
+    }
+  };
+
+  const exportRowsToExcel = (sourceItems: ProductRow[], filenamePrefix: string) => {
+    const rows = sourceItems.map((p) => {
       const nearest = p.batches[0];
       const totalQty = p.batches.reduce((s, b) => s + b.quantity, 0);
-      const alertDays = p.supplier?.alertDaysBefore ?? p.alertDaysBefore;
+      const alertDays =
+        p.supplier?.alertDaysBefore ?? p.alertDaysBefore ?? settings.defaultAlertDays;
       const alertInfo = nearest ? calcAlertDateInfo(nearest.expDate, alertDays) : null;
+      const zoneLabels = getProductZoneIds(p)
+        .map((id) => blockMap.get(id)?.label || id)
+        .join(", ");
+
       const base: Record<string, unknown> = {
         "Mã vạch": p.barcode,
-        "Tên SP": p.name,
+        "Tên SP": p.name?.trim() || "Chưa đặt tên",
         "Mã nội bộ": p.internalCode ?? "",
+        "Vị trí Sơ đồ 2D": zoneLabels,
         "Nhà cung cấp": p.supplier?.name ?? p.supplierName ?? "",
         "Hỗ trợ NCC": p.supplier ? (p.supplier.supportsReturn ? "Có hỗ trợ" : "Không hỗ trợ") : "",
         "HSD gần nhất": nearest ? formatDate(nearest.expDate) : "",
         "Ngày cần báo date": alertInfo ? alertInfo.alertDateFormatted : "",
         "Tổng SL": totalQty,
         "Báo date trước (ngày)": alertDays,
-        "Phương án xử lý": p.defaultHandlingRule?.name ?? "",
+        "Phương án xử lý":
+          nearest?.handlingRule?.name ?? p.defaultHandlingRule?.name ?? "",
         "Thời gian sửa": formatDateTime(p.updatedAt),
       };
       for (const f of fields) base[f.label] = p.customData?.[f.key] ?? "";
@@ -173,7 +502,14 @@ export default function ProductsPage() {
     const ws = XLSX.utils.json_to_sheet(rows);
     const wb = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(wb, ws, "TheoDoiHSD");
-    XLSX.writeFile(wb, `freshscan-theo-doi-hsd-${new Date().toISOString().slice(0, 10)}.xlsx`);
+    XLSX.writeFile(wb, `${filenamePrefix}-${new Date().toISOString().slice(0, 10)}.xlsx`);
+  };
+
+  const handleExportSelected = () => {
+    const targets = filteredItems.filter((p) => activeSelectedIds.includes(p.id));
+    if (targets.length === 0) return;
+    exportRowsToExcel(targets, "freshscan-theo-doi-hsd-da-chon");
+    showToast(`Đã xuất Excel ${targets.length} sản phẩm đã chọn`);
   };
 
   const handleImportFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -194,10 +530,10 @@ export default function ProductsPage() {
           expDate: r["HSD"] ? String(r["HSD"]) : null,
           quantity: r["Số lượng"] ? Number(r["Số lượng"]) : undefined,
         }))
-        .filter((r) => r.barcode && r.name);
+        .filter((r) => r.barcode);
 
       if (mapped.length === 0) {
-        setMessage("Không tìm thấy cột 'Mã vạch' và 'Tên SP' trong file Excel.");
+        setMessage("Không tìm thấy cột 'Mã vạch' trong file Excel.");
         return;
       }
       const res = await fetch("/api/products/import", {
@@ -217,25 +553,50 @@ export default function ProductsPage() {
     }
   };
 
+  const hasActiveFilters =
+    Boolean(query.trim()) ||
+    urgencyFilter !== "ALL" ||
+    Boolean(supplierFilter) ||
+    Boolean(zoneFilter) ||
+    Boolean(ruleFilter);
+
+  const urgencyPills: { id: UrgencyFilter; label: string; count: number; accent: string }[] = [
+    { id: "ALL", label: "Tất cả", count: urgencyCounts.ALL, accent: "bg-[#3A261B] text-[#FDF6EC]" },
+    { id: "EXPIRED", label: "Đã hết hạn", count: urgencyCounts.EXPIRED, accent: "bg-red-600 text-white" },
+    { id: "DUE_TODAY", label: "Cần thu hôm nay", count: urgencyCounts.DUE_TODAY, accent: "bg-[#F58220] text-white" },
+    { id: "LTE_3", label: "≤ 3 ngày", count: urgencyCounts.LTE_3, accent: "bg-amber-600 text-white" },
+    { id: "LTE_7", label: "≤ 7 ngày", count: urgencyCounts.LTE_7, accent: "bg-[#4DA32F] text-white" },
+  ];
+
   return (
-    <div className="space-y-4">
+    <div className="space-y-4 pb-20">
+      {/* Header */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1 className="text-xl font-bold text-slate-900">Theo dõi HSD</h1>
-          <p className="text-xs text-slate-500">
-            Ưu tiên Mã vạch cột đầu, tự tính ngày cần báo date theo NCC & hỗ trợ thêm/sửa/xoá cột
+          <h1 className="text-2xl font-black text-[#FDF6EC] tracking-tight">
+            Theo dõi HSD
+          </h1>
+          <p className="text-xs sm:text-sm text-[#E6D5C3]/85 mt-0.5">
+            Chỉ hiển thị các sản phẩm đang có lô bán (ACTIVE) — thao tác 1 chạm kèm hoàn tác 8 giây
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            onClick={() => setShowFieldsModal(true)}
-            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700"
+          <Link
+            href="/catalog"
+            className="fuji-btn-wood text-xs sm:text-sm px-3.5 py-2.5 min-h-[42px]"
           >
-            <Columns3 className="w-4 h-4" />
-            <span>Sửa cột ({fields.length})</span>
-          </button>
+            <Package className="w-4 h-4 text-[#F58220]" />
+            <span>Danh mục SP</span>
+          </Link>
+
+          <Link
+            href="/admin?tab=PRODUCT"
+            className="fuji-btn-wood text-xs sm:text-sm px-3.5 py-2.5 min-h-[42px]"
+          >
+            <Columns3 className="w-4 h-4 text-[#5CC438]" />
+            <span>Quản lý cột ({fields.length})</span>
+          </Link>
 
           <input
             ref={fileRef}
@@ -247,7 +608,7 @@ export default function ProductsPage() {
           <button
             type="button"
             onClick={() => fileRef.current?.click()}
-            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700"
+            className="fuji-btn-wood text-xs sm:text-sm px-3.5 py-2.5 min-h-[42px]"
           >
             <Upload className="w-4 h-4" />
             <span>Import Excel</span>
@@ -255,11 +616,11 @@ export default function ProductsPage() {
 
           <button
             type="button"
-            onClick={handleExportExcel}
-            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700"
+            onClick={() => exportRowsToExcel(filteredItems, "freshscan-theo-doi-hsd")}
+            className="fuji-btn-green text-xs sm:text-sm px-3.5 py-2.5 min-h-[42px]"
           >
             <Download className="w-4 h-4" />
-            <span>Export Excel</span>
+            <span>Xuất Excel</span>
           </button>
 
           <button
@@ -269,7 +630,7 @@ export default function ProductsPage() {
               setForm(EMPTY_FORM);
               setShowForm((v) => !v);
             }}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-sky-600 hover:bg-sky-700 text-white text-xs font-semibold"
+            className="fuji-btn-primary text-xs sm:text-sm px-4 py-2.5 min-h-[42px]"
           >
             <Plus className="w-4 h-4" />
             <span>Thêm SP</span>
@@ -278,39 +639,126 @@ export default function ProductsPage() {
       </div>
 
       {message && (
-        <div className="p-3 rounded-xl bg-sky-50 border border-sky-200 text-xs text-sky-800">
-          {message}
+        <div className="fuji-card-soft px-4 py-3 text-xs font-semibold text-[#2A1A10] flex items-center justify-between">
+          <span>{message}</span>
+          <button type="button" onClick={() => setMessage(null)} className="p-1">
+            <X className="w-4 h-4" />
+          </button>
         </div>
       )}
 
-      <form
-        onSubmit={(e) => {
-          e.preventDefault();
-          void loadAll(query);
-        }}
-        className="flex gap-2"
-      >
-        <input
-          value={query}
-          onChange={(e) => setQuery(e.target.value)}
-          placeholder="Tìm theo Mã vạch, Tên SP, Mã nội bộ, Nhà cung cấp..."
-          className="flex-1 rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-sm"
-        />
-        <button
-          type="submit"
-          className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-slate-900 text-white text-sm font-medium"
-        >
-          <Search className="w-4 h-4" />
-          <span>Tìm</span>
-        </button>
-      </form>
+      {/* Advanced Filters Card */}
+      <div className="fuji-card p-4 space-y-3">
+        {/* Urgency Quick Filter Pills */}
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="inline-flex items-center gap-1 text-xs font-bold text-[#6B5344] mr-1">
+            <Filter className="w-3.5 h-3.5 text-[#F58220]" />
+            <span>Mức độ:</span>
+          </span>
+          {urgencyPills.map((pill) => {
+            const active = urgencyFilter === pill.id;
+            return (
+              <button
+                key={pill.id}
+                type="button"
+                onClick={() => setUrgencyFilter(pill.id)}
+                className={cn(
+                  "inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-bold border transition-all cursor-pointer",
+                  active
+                    ? cn(pill.accent, "border-transparent shadow-sm")
+                    : "bg-[#FAF3E8] text-[#2A1A10] border-[#E6D5C3] hover:bg-[#F3E7D6]"
+                )}
+              >
+                <span>{pill.label}</span>
+                <span
+                  className={cn(
+                    "px-1.5 py-0.5 rounded-full text-[10px] font-black",
+                    active ? "bg-white/25 text-white" : "bg-[#E6D5C3] text-[#2A1A10]"
+                  )}
+                >
+                  {pill.count}
+                </span>
+              </button>
+            );
+          })}
 
+          {hasActiveFilters && (
+            <button
+              type="button"
+              onClick={() => {
+                setQuery("");
+                setUrgencyFilter("ALL");
+                setSupplierFilter("");
+                setZoneFilter("");
+                setRuleFilter("");
+              }}
+              className="ml-auto inline-flex items-center gap-1 text-xs font-bold text-[#DE6E12] hover:underline"
+            >
+              <X className="w-3.5 h-3.5" />
+              <span>Xoá bộ lọc</span>
+            </button>
+          )}
+        </div>
+
+        {/* Search + Dropdown Filters */}
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
+          <div className="relative">
+            <Search className="w-4 h-4 text-[#6B5344] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+            <input
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              placeholder="Tìm Barcode, Tên SP, Mã nội bộ..."
+              className="fuji-input pl-9 min-h-[42px] text-sm"
+            />
+          </div>
+
+          <select
+            value={supplierFilter}
+            onChange={(e) => setSupplierFilter(e.target.value)}
+            className="fuji-input min-h-[42px] text-sm"
+          >
+            <option value="">Tất cả Nhà cung cấp</option>
+            {suppliers.map((s) => (
+              <option key={s.id} value={s.id}>
+                NCC: {s.name}
+              </option>
+            ))}
+          </select>
+
+          <select
+            value={zoneFilter}
+            onChange={(e) => setZoneFilter(e.target.value)}
+            className="fuji-input min-h-[42px] text-sm"
+          >
+            <option value="">Tất cả Vị trí Sơ đồ 2D</option>
+            <option value="__NONE__">Chưa gắn vị trí</option>
+            {mapBlocks.map((b) => (
+              <option key={b.id} value={b.id}>
+                📍 {b.label}
+              </option>
+            ))}
+          </select>
+
+          <select
+            value={ruleFilter}
+            onChange={(e) => setRuleFilter(e.target.value)}
+            className="fuji-input min-h-[42px] text-sm"
+          >
+            <option value="">Tất cả Phương án xử lý</option>
+            <option value="__NONE__">Chưa gán phương án</option>
+            {rules.map((r) => (
+              <option key={r.id} value={r.id}>
+                {r.name}
+              </option>
+            ))}
+          </select>
+        </div>
+      </div>
+
+      {/* Add / Edit Form */}
       {showForm && (
-        <form
-          onSubmit={handleSave}
-          className="bg-white rounded-2xl border border-sky-200 p-4 space-y-3"
-        >
-          <div className="font-semibold text-sm">
+        <form onSubmit={handleSave} className="fuji-card p-5 space-y-3 border-2 border-[#F58220]">
+          <div className="font-bold text-base text-[#2A1A10]">
             {editingId ? "Cập nhật sản phẩm" : "Thêm sản phẩm mới"}
           </div>
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
@@ -319,30 +767,29 @@ export default function ProductsPage() {
               value={form.barcode}
               onChange={(e) => setForm({ ...form, barcode: e.target.value })}
               placeholder="Mã vạch *"
-              className="rounded-xl border border-slate-300 px-3 py-2 text-sm font-mono"
+              className="fuji-input font-mono"
             />
             <input
-              required
               value={form.name}
               onChange={(e) => setForm({ ...form, name: e.target.value })}
-              placeholder="Tên sản phẩm *"
-              className="rounded-xl border border-slate-300 px-3 py-2 text-sm sm:col-span-2"
+              placeholder="Tên sản phẩm (có thể để trống)"
+              className="fuji-input sm:col-span-2"
             />
             <input
               value={form.internalCode}
               onChange={(e) => setForm({ ...form, internalCode: e.target.value })}
               placeholder="Mã nội bộ"
-              className="rounded-xl border border-slate-300 px-3 py-2 text-sm"
+              className="fuji-input"
             />
             <select
               value={form.supplierId}
               onChange={(e) => handleSupplierSelect(e.target.value)}
-              className="rounded-xl border border-slate-300 px-3 py-2 text-sm bg-white"
+              className="fuji-input"
             >
               <option value="">-- Chọn Nhà cung cấp --</option>
               {suppliers.map((s) => (
                 <option key={s.id} value={s.id}>
-                  {s.name} ({s.supportsReturn ? "Có hỗ trợ" : "Không HT"} • báo trước {s.alertDaysBefore}d)
+                  {s.name} ({s.supportsReturn ? "Có hỗ trợ" : "Không HT"} • {s.alertDaysBefore}d)
                 </option>
               ))}
             </select>
@@ -352,12 +799,12 @@ export default function ProductsPage() {
               value={form.alertDaysBefore}
               onChange={(e) => setForm({ ...form, alertDaysBefore: Number(e.target.value) })}
               placeholder="Báo date trước (ngày)"
-              className="rounded-xl border border-slate-300 px-3 py-2 text-sm"
+              className="fuji-input"
             />
             <select
               value={form.defaultHandlingRuleId}
               onChange={(e) => setForm({ ...form, defaultHandlingRuleId: e.target.value })}
-              className="rounded-xl border border-slate-300 px-3 py-2 text-sm bg-white"
+              className="fuji-input"
             >
               <option value="">-- Phương án xử lý --</option>
               {rules.map((r) => (
@@ -378,7 +825,7 @@ export default function ProductsPage() {
                   })
                 }
                 placeholder={f.label}
-                className="rounded-xl border border-sky-200 px-3 py-2 text-sm"
+                className="fuji-input"
               />
             ))}
           </div>
@@ -386,173 +833,427 @@ export default function ProductsPage() {
             <button
               type="button"
               onClick={() => setShowForm(false)}
-              className="px-4 py-2 rounded-xl text-sm text-slate-600"
+              className="px-4 py-2 rounded-xl text-sm font-semibold text-[#6B5344] hover:bg-[#FAF3E8]"
             >
               Huỷ
             </button>
-            <button
-              type="submit"
-              className="px-5 py-2 rounded-xl bg-sky-600 text-white text-sm font-semibold"
-            >
-              Lưu
+            <button type="submit" className="fuji-btn-primary text-sm min-h-[42px]">
+              Lưu sản phẩm
             </button>
           </div>
         </form>
       )}
 
-      {/* Horizontal-scroll table on mobile (no cell wrapping) */}
-      <div className="bg-white rounded-2xl border border-slate-200 overflow-x-auto">
-        <table className="w-full text-sm text-left">
-          <thead className="bg-slate-50 border-b border-slate-200 text-xs text-slate-500 uppercase">
-            <tr>
-              <th className="px-4 py-3 sticky left-0 bg-slate-50 z-10">Mã vạch</th>
-              <th className="px-4 py-3">Tên SP</th>
-              <th className="px-4 py-3">Mã nội bộ</th>
-              <th className="px-4 py-3">Nhà cung cấp</th>
-              <th className="px-4 py-3">Hỗ trợ NCC</th>
-              <th className="px-4 py-3">HSD gần nhất</th>
-              <th className="px-4 py-3">Ngày cần báo date</th>
-              <th className="px-4 py-3">SL tồn</th>
-              <th className="px-4 py-3">Báo trước</th>
-              <th className="px-4 py-3">Phương án xử lý</th>
-              {visibleFields.map((f) => (
-                <th key={f.id} className="px-4 py-3 text-sky-700">
-                  {f.label}
+      {/* Data Table */}
+      <div className="fuji-card overflow-hidden">
+        <div className="overflow-x-auto">
+          <table className="w-full text-sm text-left">
+            <thead className="bg-[#FAF3E8] border-b border-[#E6D5C3] text-xs text-[#6B5344] uppercase font-bold">
+              <tr>
+                <th className="px-3 py-3.5 w-10">
+                  <input
+                    type="checkbox"
+                    checked={allSelected}
+                    onChange={toggleSelectAll}
+                    aria-label="Chọn tất cả"
+                    className="w-4 h-4 accent-[#F58220] cursor-pointer"
+                  />
                 </th>
-              ))}
-              <th className="px-4 py-3">Cập nhật</th>
-              <th className="px-4 py-3 text-right">Thao tác</th>
-            </tr>
-          </thead>
-          <tbody className="divide-y divide-slate-100">
-            {loading ? (
-              <tr>
-                <td colSpan={12 + visibleFields.length} className="px-4 py-8 text-center text-slate-400">
-                  Đang tải...
-                </td>
+                <th className="px-3 py-3.5">Ảnh</th>
+                <th className="px-4 py-3.5 sticky left-0 bg-[#FAF3E8] z-10">
+                  Mã vạch / Tên SP
+                </th>
+                <th className="px-4 py-3.5">Vị trí Sơ đồ 2D</th>
+                <th className="px-4 py-3.5">HSD gần nhất</th>
+                <th className="px-4 py-3.5">Ngày báo date</th>
+                <th className="px-4 py-3.5">Tồn</th>
+                <th className="px-4 py-3.5">Nhà cung cấp</th>
+                <th className="px-4 py-3.5">Phương án</th>
+                {visibleFields.map((f) => (
+                  <th key={f.id} className="px-4 py-3.5 text-[#DE6E12]">
+                    {f.label}
+                  </th>
+                ))}
+                <th className="px-4 py-3.5 text-right">Thao tác 1 chạm</th>
               </tr>
-            ) : items.length === 0 ? (
-              <tr>
-                <td colSpan={12 + visibleFields.length} className="px-4 py-8 text-center text-slate-400">
-                  Chưa có sản phẩm nào. Bạn có thể bấm <strong>Import Excel</strong> hoặc <strong>Thêm SP</strong>.
-                </td>
-              </tr>
-            ) : (
-              items.map((p) => {
-                const nearest = p.batches[0];
-                const totalQty = p.batches.reduce((s, b) => s + b.quantity, 0);
-                const alertDays = p.supplier?.alertDaysBefore ?? p.alertDaysBefore;
-                const badge = nearest
-                  ? getExpiryBadge(daysUntilExpiry(nearest.expDate), alertDays)
-                  : null;
-                const alertInfo = nearest
-                  ? calcAlertDateInfo(nearest.expDate, alertDays)
-                  : null;
+            </thead>
+            <tbody className="divide-y divide-[#EFE2D0]">
+              {loading ? (
+                <tr>
+                  <td colSpan={10 + visibleFields.length} className="px-4 py-12 text-center text-[#6B5344]">
+                    <div className="inline-flex items-center gap-2">
+                      <Loader2 className="w-5 h-5 animate-spin text-[#F58220]" />
+                      <span>Đang tải danh sách lô đang bán...</span>
+                    </div>
+                  </td>
+                </tr>
+              ) : filteredItems.length === 0 ? (
+                <tr>
+                  <td colSpan={10 + visibleFields.length} className="px-4 py-12 text-center text-[#6B5344]">
+                    Không có sản phẩm đang có lô ACTIVE phù hợp bộ lọc.
+                  </td>
+                </tr>
+              ) : (
+                filteredItems.map((p) => {
+                  const nearest = p.batches[0];
+                  const totalQty = p.batches.reduce((s, b) => s + b.quantity, 0);
+                  const alertDays =
+                    p.supplier?.alertDaysBefore ?? p.alertDaysBefore ?? settings.defaultAlertDays;
+                  const daysLeft = nearest ? daysUntilExpiry(nearest.expDate) : 0;
+                  const badge = nearest ? getExpiryBadge(daysLeft, alertDays) : null;
+                  const alertInfo = nearest
+                    ? calcAlertDateInfo(nearest.expDate, alertDays)
+                    : null;
+                  const zoneIds = getProductZoneIds(p);
+                  const isSelected = activeSelectedIds.includes(p.id);
+                  const rule = nearest?.handlingRule ?? p.defaultHandlingRule;
+                  const isBusy = nearest ? busyBatchId === nearest.id : false;
 
-                return (
-                  <tr key={p.id} className="hover:bg-slate-50">
-                    <td className="px-4 py-3 font-mono text-xs font-bold text-sky-700 sticky left-0 bg-white z-10">
-                      {p.barcode}
-                    </td>
-                    <td className="px-4 py-3 font-medium text-slate-900">{p.name}</td>
-                    <td className="px-4 py-3 text-slate-600">{p.internalCode || "—"}</td>
-                    <td className="px-4 py-3 text-slate-700">
-                      {p.supplier?.name ?? p.supplierName ?? "—"}
-                    </td>
-                    <td className="px-4 py-3">
-                      {p.supplier ? (
-                        <span
-                          className={
-                            p.supplier.supportsReturn
-                              ? "px-2 py-0.5 rounded-full text-xs font-semibold bg-emerald-100 text-emerald-800"
-                              : "px-2 py-0.5 rounded-full text-xs font-semibold bg-red-100 text-red-700"
-                          }
-                        >
-                          {p.supplier.supportsReturn ? "Có hỗ trợ" : "Không hỗ trợ"}
-                        </span>
-                      ) : (
-                        <span className="text-slate-400 text-xs">—</span>
+                  return (
+                    <tr
+                      key={p.id}
+                      className={cn(
+                        "transition-colors",
+                        isSelected ? "bg-[#FFF3E3]" : "hover:bg-[#FAF3E8]/70"
                       )}
-                    </td>
-                    <td className="px-4 py-3">
-                      {nearest && badge ? (
-                        <span className={cn("px-2.5 py-0.5 rounded-full text-xs font-semibold", badge.className)}>
-                          {formatDate(nearest.expDate)} • {badge.label}
-                        </span>
-                      ) : (
-                        <span className="text-slate-400 text-xs">Chưa có lô</span>
-                      )}
-                    </td>
-                    <td className="px-4 py-3">
-                      {alertInfo ? (
-                        <span
-                          className={cn(
-                            "px-2.5 py-0.5 rounded-full text-xs font-semibold",
-                            alertInfo.urgent
-                              ? "bg-red-100 text-red-700"
-                              : "bg-sky-100 text-sky-800"
-                          )}
-                        >
-                          {alertInfo.alertDateFormatted} ({alertInfo.statusText})
-                        </span>
-                      ) : (
-                        <span className="text-slate-400 text-xs">—</span>
-                      )}
-                    </td>
-                    <td className="px-4 py-3 font-bold text-slate-900">{totalQty}</td>
-                    <td className="px-4 py-3 text-slate-600">{alertDays} ngày</td>
-                    <td className="px-4 py-3">
-                      {p.defaultHandlingRule ? (
-                        <span
-                          className="px-2 py-0.5 rounded-full text-xs font-semibold text-white"
-                          style={{ backgroundColor: p.defaultHandlingRule.color }}
-                        >
-                          {p.defaultHandlingRule.name}
-                        </span>
-                      ) : (
-                        "—"
-                      )}
-                    </td>
-                    {visibleFields.map((f) => (
-                      <td key={f.id} className="px-4 py-3 text-slate-700">
-                        {String(p.customData?.[f.key] ?? "—")}
+                    >
+                      <td className="px-3 py-3">
+                        <input
+                          type="checkbox"
+                          checked={isSelected}
+                          onChange={() => toggleSelectOne(p.id)}
+                          aria-label={`Chọn ${p.barcode}`}
+                          className="w-4 h-4 accent-[#F58220] cursor-pointer"
+                        />
                       </td>
-                    ))}
-                    <td className="px-4 py-3 text-xs text-slate-500">
-                      {formatDateTime(p.updatedAt)}
-                    </td>
-                    <td className="px-4 py-3 text-right">
-                      <button
-                        type="button"
-                        onClick={() => handleEdit(p)}
-                        className="p-1.5 text-slate-500 hover:text-sky-600"
-                      >
-                        <Pencil className="w-4 h-4" />
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => handleDelete(p.id)}
-                        className="p-1.5 text-slate-500 hover:text-red-600 ml-1"
-                      >
-                        <Trash2 className="w-4 h-4" />
-                      </button>
-                    </td>
-                  </tr>
-                );
-              })
-            )}
-          </tbody>
-        </table>
+
+                      {/* Thumbnail WebP */}
+                      <td className="px-3 py-3">
+                        {p.imageData ? (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setZoomedImage({
+                                src: p.imageData!,
+                                title: `${p.barcode} — ${p.name?.trim() || "Chưa đặt tên"}`,
+                              })
+                            }
+                            className="relative w-12 h-12 rounded-xl overflow-hidden border border-[#D9C3AC] bg-[#FAF3E8] group block"
+                            title="Bấm phóng to ảnh"
+                          >
+                            {/* eslint-disable-next-line @next/next/no-img-element */}
+                            <img
+                              src={p.imageData}
+                              alt={p.name || p.barcode}
+                              className="w-full h-full object-cover group-hover:scale-105 transition-transform"
+                            />
+                            <span className="absolute bottom-0.5 right-0.5 p-0.5 rounded bg-black/60 text-white">
+                              <ZoomIn className="w-2.5 h-2.5" />
+                            </span>
+                          </button>
+                        ) : (
+                          <div className="w-12 h-12 rounded-xl border border-dashed border-[#D9C3AC] bg-[#FAF3E8] flex items-center justify-center text-[#6B5344]/50">
+                            <Package className="w-5 h-5" />
+                          </div>
+                        )}
+                      </td>
+
+                      {/* Barcode Primary + Name Subtitle */}
+                      <td className="px-4 py-3 sticky left-0 bg-inherit z-10">
+                        <div className="font-mono text-sm sm:text-base font-black text-[#2A1A10] tracking-tight">
+                          {p.barcode}
+                        </div>
+                        <div className="text-xs font-semibold text-[#6B5344] max-w-[210px] truncate">
+                          {p.name?.trim() ? p.name : "Chưa đặt tên"}
+                        </div>
+                        {p.internalCode && (
+                          <div className="text-[11px] text-[#6B5344]/80">
+                            NB: {p.internalCode}
+                          </div>
+                        )}
+                      </td>
+
+                      {/* 2D Floor Map Badges */}
+                      <td className="px-4 py-3">
+                        <div className="flex flex-wrap items-center gap-1 max-w-[220px]">
+                          {zoneIds.length > 0 ? (
+                            zoneIds.map((id) => {
+                              const blk = blockMap.get(id);
+                              return (
+                                <button
+                                  key={id}
+                                  type="button"
+                                  onClick={() =>
+                                    setMapPreview({
+                                      zoneIds,
+                                      product: {
+                                        barcode: p.barcode,
+                                        name: p.name,
+                                        imageData: p.imageData,
+                                      },
+                                    })
+                                  }
+                                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-bold text-white shadow-xs hover:brightness-110 cursor-pointer"
+                                  style={{ backgroundColor: blk?.color || "#F58220" }}
+                                  title="Xem vị trí trên Sơ đồ 2D"
+                                >
+                                  <MapPin className="w-3 h-3 shrink-0" />
+                                  <span>{blk?.label || id}</span>
+                                </button>
+                              );
+                            })
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setMapPreview({
+                                  zoneIds: [],
+                                  product: {
+                                    barcode: p.barcode,
+                                    name: p.name,
+                                    imageData: p.imageData,
+                                  },
+                                })
+                              }
+                              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-semibold bg-[#FAF3E8] border border-[#E6D5C3] text-[#6B5344] hover:border-[#F58220]"
+                            >
+                              <MapPin className="w-3 h-3" />
+                              <span>Chưa gắn</span>
+                            </button>
+                          )}
+                        </div>
+                      </td>
+
+                      {/* Nearest Expiry */}
+                      <td className="px-4 py-3">
+                        {nearest && badge ? (
+                          <div className="space-y-1">
+                            <span
+                              className={cn(
+                                "inline-block px-2.5 py-1 rounded-full text-xs font-bold",
+                                badge.className
+                              )}
+                            >
+                              {formatDate(nearest.expDate)} • {badge.label}
+                            </span>
+                            {p.batches.length > 1 && (
+                              <div className="text-[11px] font-semibold text-[#6B5344]">
+                                +{p.batches.length - 1} lô khác đang bán
+                              </div>
+                            )}
+                          </div>
+                        ) : (
+                          "—"
+                        )}
+                      </td>
+
+                      {/* Alert Date */}
+                      <td className="px-4 py-3">
+                        {alertInfo ? (
+                          <span
+                            className={cn(
+                              "inline-block px-2.5 py-1 rounded-full text-xs font-bold",
+                              alertInfo.urgent
+                                ? "bg-red-100 text-red-700 border border-red-200"
+                                : "bg-[#FAF3E8] text-[#2A1A10] border border-[#E6D5C3]"
+                            )}
+                          >
+                            {alertInfo.alertDateFormatted} ({alertInfo.statusText})
+                          </span>
+                        ) : (
+                          "—"
+                        )}
+                      </td>
+
+                      {/* Quantity */}
+                      <td className="px-4 py-3">
+                        <div className="font-black text-base text-[#2A1A10]">
+                          {nearest?.quantity ?? 0}
+                        </div>
+                        {p.batches.length > 1 && (
+                          <div className="text-[11px] text-[#6B5344]">
+                            Tổng: {totalQty}
+                          </div>
+                        )}
+                      </td>
+
+                      {/* Supplier */}
+                      <td className="px-4 py-3">
+                        <div className="font-semibold text-[#2A1A10]">
+                          {p.supplier?.name ?? p.supplierName ?? "—"}
+                        </div>
+                        {p.supplier && (
+                          <span
+                            className={cn(
+                              "inline-block mt-0.5 px-2 py-0.5 rounded-full text-[10px] font-bold",
+                              p.supplier.supportsReturn
+                                ? "bg-emerald-100 text-emerald-800"
+                                : "bg-red-100 text-red-700"
+                            )}
+                          >
+                            {p.supplier.supportsReturn ? "Có hỗ trợ" : "Không HT"}
+                          </span>
+                        )}
+                      </td>
+
+                      {/* Handling Rule */}
+                      <td className="px-4 py-3">
+                        {rule ? (
+                          <span
+                            className="px-2.5 py-1 rounded-full text-xs font-bold text-white"
+                            style={{ backgroundColor: rule.color }}
+                          >
+                            {rule.name}
+                          </span>
+                        ) : (
+                          <span className="text-xs text-[#6B5344]/60">—</span>
+                        )}
+                      </td>
+
+                      {/* Dynamic Custom Fields */}
+                      {visibleFields.map((f) => (
+                        <td key={f.id} className="px-4 py-3">
+                          <DynamicFieldDisplay
+                            field={f}
+                            value={p.customData?.[f.key]}
+                            mapBlocks={mapBlocks}
+                            compact
+                          />
+                        </td>
+                      ))}
+
+                      {/* 1-tap Actions */}
+                      <td className="px-4 py-3 text-right">
+                        <div className="inline-flex items-center gap-1.5">
+                          {nearest && (
+                            <>
+                              <button
+                                type="button"
+                                disabled={isBusy}
+                                onClick={() => handleSoldOutBatch(p, nearest)}
+                                className="inline-flex items-center gap-1 px-3 py-2 rounded-xl bg-[#4DA32F] hover:bg-[#3E8724] text-white text-xs font-bold shadow-xs disabled:opacity-50"
+                                title="Báo bán hết lô gần nhất"
+                              >
+                                <CheckCircle2 className="w-3.5 h-3.5" />
+                                <span>Báo bán hết</span>
+                              </button>
+                              <button
+                                type="button"
+                                disabled={isBusy}
+                                onClick={() => handlePullBatch(p, nearest)}
+                                className="inline-flex items-center gap-1 px-3 py-2 rounded-xl bg-[#F58220] hover:bg-[#DE6E12] text-white text-xs font-bold shadow-xs disabled:opacity-50"
+                                title="Thu lô gần nhất sang Hàng chờ xử lý"
+                              >
+                                <ArchiveRestore className="w-3.5 h-3.5" />
+                                <span>Thu hàng</span>
+                              </button>
+                            </>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => handleEdit(p)}
+                            className="p-2 rounded-xl border border-[#E6D5C3] bg-[#FAF3E8] text-[#2A1A10] hover:bg-[#EFE2D0]"
+                            title="Sửa thông tin SP"
+                          >
+                            <Pencil className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleDelete(p.id)}
+                            className="p-2 rounded-xl border border-red-200 bg-red-50 text-red-700 hover:bg-red-100"
+                            title="Xoá SP"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })
+              )}
+            </tbody>
+          </table>
+        </div>
       </div>
 
-      {showFieldsModal && (
-        <CustomFieldsModal
-          scope="PRODUCT"
-          title="Cột tự thêm — Theo dõi HSD"
-          fields={fields}
-          onClose={() => setShowFieldsModal(false)}
-          onChanged={() => loadAll()}
+      {/* Floating Bulk Action Bar */}
+      {activeSelectedIds.length > 0 && (
+        <div className="fixed bottom-22 md:bottom-6 left-1/2 -translate-x-1/2 z-40 w-[calc(100%-1.5rem)] max-w-3xl bg-[#2C1D14] border-2 border-[#F58220] text-[#FDF6EC] rounded-2xl shadow-2xl p-3 sm:px-5 flex flex-wrap items-center justify-between gap-2.5">
+          <div className="text-xs sm:text-sm font-bold">
+            Đã chọn <span className="text-[#F58220] text-base">{activeSelectedIds.length}</span> sản phẩm
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              disabled={bulkBusy}
+              onClick={handleBulkSoldOut}
+              className="fuji-btn-green text-xs sm:text-sm px-3.5 py-2 min-h-[40px]"
+            >
+              <CheckCircle2 className="w-4 h-4" />
+              <span>Báo bán hết hàng loạt</span>
+            </button>
+            <button
+              type="button"
+              disabled={bulkBusy}
+              onClick={handleBulkPull}
+              className="fuji-btn-primary text-xs sm:text-sm px-3.5 py-2 min-h-[40px]"
+            >
+              <ArchiveRestore className="w-4 h-4" />
+              <span>Thu hàng loạt</span>
+            </button>
+            <button
+              type="button"
+              disabled={bulkBusy}
+              onClick={handleExportSelected}
+              className="fuji-btn-wood text-xs sm:text-sm px-3.5 py-2 min-h-[40px]"
+            >
+              <Download className="w-4 h-4 text-[#5CC438]" />
+              <span>Xuất Excel mục đã chọn</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setSelectedIds([])}
+              className="p-2 rounded-xl text-[#E6D5C3] hover:bg-white/10"
+              aria-label="Bỏ chọn"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* 2D Map Preview Modal */}
+      {mapPreview && (
+        <FloorMapPreviewModal
+          highlightZoneIds={mapPreview.zoneIds}
+          product={mapPreview.product}
+          floorMap={floorMap}
+          onClose={() => setMapPreview(null)}
         />
+      )}
+
+      {/* Image Zoom Lightbox */}
+      {zoomedImage && (
+        <div
+          className="fixed inset-0 z-50 bg-black/85 flex items-center justify-center p-4"
+          onClick={() => setZoomedImage(null)}
+        >
+          <button
+            type="button"
+            onClick={() => setZoomedImage(null)}
+            className="absolute top-4 right-4 p-2.5 rounded-full bg-white/15 text-white hover:bg-white/25"
+            aria-label="Đóng ảnh"
+          >
+            <X className="w-6 h-6" />
+          </button>
+          {/* eslint-disable-next-line @next/next/no-img-element */}
+          <img
+            src={zoomedImage.src}
+            alt={zoomedImage.title}
+            className="max-w-full max-h-[85vh] rounded-2xl object-contain shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          />
+        </div>
       )}
     </div>
   );

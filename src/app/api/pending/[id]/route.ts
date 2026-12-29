@@ -21,34 +21,91 @@ export async function PATCH(
     if (!parsed.success) {
       return NextResponse.json({ error: "Dữ liệu không hợp lệ" }, { status: 400 });
     }
-    const { customData, expDate, ...rest } = parsed.data;
-    const statusRow = rest.status
-      ? await prisma.pendingStatus.findUnique({ where: { code: rest.status } })
-      : null;
 
-    const item = await prisma.pendingItem.update({
+    const existing = await prisma.pendingItem.findUnique({
       where: { id },
-      data: {
-        ...rest,
-        ...(expDate ? { expDate: new Date(expDate) } : {}),
-        ...(rest.status ? { resolvedAt: statusRow?.isResolved ? new Date() : null } : {}),
-        ...(customData ? { customData: customData as object } : {}),
-      },
       include: {
         product: {
           select: {
             id: true,
             barcode: true,
             name: true,
-            internalCode: true,
-            alertDaysBefore: true,
-            supplier: true,
           },
         },
-        handlingRule: true,
       },
     });
-    return NextResponse.json({ item });
+
+    if (!existing) {
+      return NextResponse.json(
+        { error: "Không tìm thấy mục chờ xử lý" },
+        { status: 404 }
+      );
+    }
+
+    const { customData, expDate, ...rest } = parsed.data;
+    const statusRow = rest.status
+      ? await prisma.pendingStatus.findUnique({ where: { code: rest.status } })
+      : null;
+
+    const beforeData = {
+      status: existing.status,
+      note: existing.note,
+      resolvedAt: existing.resolvedAt ? existing.resolvedAt.toISOString() : null,
+    };
+
+    const { item, log } = await prisma.$transaction(async (tx) => {
+      const updated = await tx.pendingItem.update({
+        where: { id },
+        data: {
+          ...rest,
+          ...(expDate ? { expDate: new Date(expDate) } : {}),
+          ...(rest.status ? { resolvedAt: statusRow?.isResolved ? new Date() : null } : {}),
+          ...(customData ? { customData: customData as object } : {}),
+        },
+        include: {
+          product: {
+            select: {
+              id: true,
+              barcode: true,
+              name: true,
+              internalCode: true,
+              imageData: true,
+              mapZoneId: true,
+              mapZoneIds: true,
+              alertDaysBefore: true,
+              supplier: true,
+            },
+          },
+          handlingRule: true,
+        },
+      });
+
+      const afterData = {
+        status: updated.status,
+        note: updated.note,
+        resolvedAt: updated.resolvedAt ? updated.resolvedAt.toISOString() : null,
+      };
+
+      const productLabel = existing.product.name?.trim()
+        ? `${existing.product.barcode} (${existing.product.name})`
+        : existing.product.barcode;
+      const statusLabel = statusRow?.label ?? updated.status;
+
+      const auditLog = await tx.auditLog.create({
+        data: {
+          action: "PENDING_UPDATE",
+          entityType: "PENDING",
+          entityId: id,
+          summary: `Cập nhật hàng chờ ${productLabel}: ${existing.status} → ${statusLabel}`,
+          beforeData,
+          afterData,
+        },
+      });
+
+      return { item: updated, log: auditLog };
+    });
+
+    return NextResponse.json({ item, auditLogId: log.id });
   } catch (error) {
     console.error("PATCH /api/pending/[id] error:", error);
     return NextResponse.json({ error: "Không thể cập nhật mục chờ xử lý" }, { status: 500 });

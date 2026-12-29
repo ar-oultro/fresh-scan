@@ -1,12 +1,23 @@
 "use client";
 
-import { useState } from "react";
+import { useRef, useState } from "react";
 import {
   AlertTriangle,
   ArchiveRestore,
+  Camera,
   CheckCircle2,
+  GitMerge,
+  MapPin,
   Plus,
+  PlusSquare,
+  X,
+  ZoomIn,
 } from "lucide-react";
+import { DynamicFieldDisplay } from "@/components/fields/DynamicFieldDisplay";
+import { NumberStepper } from "@/components/fields/DynamicFieldInput";
+import { calcExpFromMfg } from "@/lib/field-types";
+import { compressToWebp } from "@/lib/image-webp";
+import { enqueueOfflineAction } from "@/lib/offline-store";
 import {
   calcAlertDateInfo,
   cn,
@@ -18,6 +29,7 @@ import {
 import type {
   BatchDto,
   CustomFieldDto,
+  FloorMapDto,
   HandlingRuleDto,
   ProductScanDto,
 } from "./types";
@@ -26,71 +38,157 @@ interface ProductScanCardProps {
   product: ProductScanDto;
   customFields: CustomFieldDto[];
   handlingRules: HandlingRuleDto[];
+  floorMap?: FloorMapDto | null;
   coldRoomMode: boolean;
+  isOffline?: boolean;
   onRefresh: () => Promise<void>;
+  onQueueChanged?: () => Promise<void>;
+}
+
+function getNormalizedZoneIds(product: ProductScanDto): string[] {
+  const list = Array.isArray(product.mapZoneIds)
+    ? product.mapZoneIds.map(String).filter(Boolean)
+    : [];
+  if (product.mapZoneId && !list.includes(product.mapZoneId)) {
+    list.unshift(product.mapZoneId);
+  }
+  return list;
 }
 
 export function ProductScanCard({
   product,
   customFields,
   handlingRules,
+  floorMap,
   coldRoomMode,
+  isOffline = false,
   onRefresh,
+  onQueueChanged,
 }: ProductScanCardProps) {
   const [showAddBatch, setShowAddBatch] = useState(false);
   const [pullTarget, setPullTarget] = useState<BatchDto | null>(null);
   const [pullQty, setPullQty] = useState(1);
   const [pullNote, setPullNote] = useState("");
+
+  // Add batch + MFG auto-calc states
   const [mfgDate, setMfgDate] = useState("");
+  const [durationAmount, setDurationAmount] = useState(6);
+  const [durationUnit, setDurationUnit] = useState<"days" | "months" | "years">("months");
   const [expDate, setExpDate] = useState("");
   const [qty, setQty] = useState(1);
   const [ruleId, setRuleId] = useState(product.defaultHandlingRuleId ?? "");
+  const [mergePromptBatch, setMergePromptBatch] = useState<BatchDto | null>(null);
+
+  // Image + 2D Map modals
+  const [imageSrc, setImageSrc] = useState<string | null>(product.imageData ?? null);
+  const [zoomedImage, setZoomedImage] = useState(false);
+  const [showMapModal, setShowMapModal] = useState(false);
+  const [updatingPhoto, setUpdatingPhoto] = useState(false);
+  const photoInputRef = useRef<HTMLInputElement | null>(null);
+
   const [busyId, setBusyId] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
 
   const showToast = (msg: string) => {
     setToast(msg);
-    setTimeout(() => setToast(null), 3000);
+    setTimeout(() => setToast(null), 3200);
   };
 
-  const handleAddBatch = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const syncExpFromMfg = (
+    nextMfg: string,
+    nextAmount: number,
+    nextUnit: "days" | "months" | "years"
+  ) => {
+    const computed = calcExpFromMfg(nextMfg, nextAmount, nextUnit);
+    if (computed) {
+      setExpDate(computed);
+    }
+  };
+
+  const submitBatch = async (mergeWithExisting: boolean, mergeBatchId?: string) => {
     setBusyId("add");
+    const payload = {
+      productId: product.id,
+      mfgDate: mfgDate || null,
+      expDate,
+      quantity: qty,
+      handlingRuleId: ruleId || null,
+      mergeWithExisting,
+      mergeBatchId: mergeBatchId ?? null,
+    };
+
     try {
       const res = await fetch("/api/batches", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          productId: product.id,
-          mfgDate: mfgDate || null,
-          expDate,
-          quantity: qty,
-          handlingRuleId: ruleId || null,
-        }),
+        body: JSON.stringify(payload),
       });
       if (res.ok) {
         setShowAddBatch(false);
+        setMergePromptBatch(null);
         setMfgDate("");
         setExpDate("");
         setQty(1);
         await onRefresh();
-        showToast("Đã nhập thêm lô mới");
+        showToast(
+          mergeWithExisting
+            ? "Đã cộng dồn số lượng vào lô hiện có"
+            : "Đã nhập thêm lô mới"
+        );
+      } else {
+        const err = await res.json().catch(() => ({}));
+        showToast(err.error || "Không thể lưu lô hàng");
       }
+    } catch {
+      await enqueueOfflineAction({
+        url: "/api/batches",
+        method: "POST",
+        body: payload,
+        label: `Nhập lô ${product.barcode} (SL: ${qty})`,
+      });
+      await onQueueChanged?.();
+      setShowAddBatch(false);
+      setMergePromptBatch(null);
+      showToast("Mất mạng: đã lưu thao tác vào hàng đợi Offline");
     } finally {
       setBusyId(null);
     }
   };
 
+  const handleAddBatchSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!expDate) return;
+
+    const targetYmd = expDate.slice(0, 10);
+    const matching = product.batches.find(
+      (b) => b.status === "ACTIVE" && b.expDate.slice(0, 10) === targetYmd
+    );
+
+    if (matching) {
+      setMergePromptBatch(matching);
+      return;
+    }
+
+    await submitBatch(false);
+  };
+
   const handleSoldOut = async (batch: BatchDto) => {
     setBusyId(batch.id);
+    const url = `/api/batches/${batch.id}/sold-out`;
     try {
-      const res = await fetch(`/api/batches/${batch.id}/sold-out`, {
-        method: "PATCH",
-      });
+      const res = await fetch(url, { method: "PATCH" });
       if (res.ok) {
         await onRefresh();
         showToast("Đã báo bán hết lô");
       }
+    } catch {
+      await enqueueOfflineAction({
+        url,
+        method: "PATCH",
+        label: `Báo bán hết ${product.barcode}`,
+      });
+      await onQueueChanged?.();
+      showToast("Mất mạng: đã xếp hàng đợi Báo bán hết");
     } finally {
       setBusyId(null);
     }
@@ -100,14 +198,14 @@ export function ProductScanCard({
     e.preventDefault();
     if (!pullTarget) return;
     setBusyId(pullTarget.id);
+    const url = `/api/batches/${pullTarget.id}/pull`;
+    const payload = { quantity: pullQty, note: pullNote || null };
+
     try {
-      const res = await fetch(`/api/batches/${pullTarget.id}/pull`, {
+      const res = await fetch(url, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          quantity: pullQty,
-          note: pullNote || null,
-        }),
+        body: JSON.stringify(payload),
       });
       if (res.ok) {
         setPullTarget(null);
@@ -115,13 +213,66 @@ export function ProductScanCard({
         await onRefresh();
         showToast("Đã chuyển sang Hàng chờ xử lý");
       }
+    } catch {
+      await enqueueOfflineAction({
+        url,
+        method: "POST",
+        body: payload,
+        label: `Thu hàng ${product.barcode} (SL: ${pullQty})`,
+      });
+      await onQueueChanged?.();
+      setPullTarget(null);
+      showToast("Mất mạng: đã xếp hàng đợi Thu hàng");
     } finally {
       setBusyId(null);
     }
   };
 
+  const handlePhotoChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setUpdatingPhoto(true);
+    try {
+      const webp = await compressToWebp(file, 600, 0.75);
+      setImageSrc(webp);
+      const url = `/api/products/${product.id}`;
+      try {
+        const res = await fetch(url, {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ imageData: webp }),
+        });
+        if (res.ok) {
+          await onRefresh();
+          showToast("Đã cập nhật ảnh sản phẩm WebP");
+        } else {
+          showToast("Đã nén ảnh nhưng máy chủ chưa lưu được");
+        }
+      } catch {
+        await enqueueOfflineAction({
+          url,
+          method: "PATCH",
+          body: { imageData: webp },
+          label: `Cập nhật ảnh ${product.barcode}`,
+        });
+        await onQueueChanged?.();
+        showToast("Mất mạng: đã lưu ảnh vào hàng đợi Offline");
+      }
+    } catch {
+      showToast("Không thể đọc/nén tệp ảnh");
+    } finally {
+      setUpdatingPhoto(false);
+      e.target.value = "";
+    }
+  };
+
   const totalQty = product.batches.reduce((sum, b) => sum + b.quantity, 0);
   const effectiveAlertDays = product.supplier?.alertDaysBefore ?? product.alertDaysBefore;
+  const mapBlocks = floorMap?.blocks ?? [];
+  const zoneIds = getNormalizedZoneIds(product);
+  const displayImage = imageSrc ?? product.imageData ?? null;
+  const visibleCustomFields = customFields.filter((cf) => cf.showOnScan);
+  const stepperSize = coldRoomMode ? "large" : "normal";
 
   return (
     <div className="space-y-4">
@@ -131,27 +282,129 @@ export function ProductScanCard({
         </div>
       )}
 
+      {isOffline && (
+        <div className="p-3 rounded-xl bg-amber-100 border border-amber-300 text-amber-900 text-xs font-semibold">
+          Đang xem dữ liệu Offline từ bộ nhớ máy. Các thao tác sẽ được lưu vào hàng đợi để đồng bộ khi có mạng.
+        </div>
+      )}
+
       {/* Product Header & Core Info (Barcode First!) */}
       <div className="bg-white rounded-2xl border border-slate-200 p-4 sm:p-5 space-y-4">
-        <div className="flex flex-wrap items-start justify-between gap-3">
-          <div>
-            <div className="inline-flex items-center gap-2 px-2.5 py-1 rounded-lg bg-slate-900 text-white font-mono text-xs font-semibold">
-              <span>MÃ VẠCH:</span>
-              <span>{product.barcode}</span>
+        <div className="flex items-start gap-3.5">
+          {/* WebP Product Photo + Quick Camera Capture */}
+          <div className="shrink-0 flex flex-col items-center gap-1.5">
+            <input
+              ref={photoInputRef}
+              type="file"
+              accept="image/*"
+              capture="environment"
+              onChange={handlePhotoChange}
+              className="hidden"
+            />
+            {displayImage ? (
+              <button
+                type="button"
+                onClick={() => setZoomedImage(true)}
+                className="relative w-20 h-20 rounded-xl overflow-hidden border border-slate-200 bg-slate-100 group"
+                title="Bấm để phóng to ảnh"
+              >
+                {/* eslint-disable-next-line @next/next/no-img-element */}
+                <img
+                  src={displayImage}
+                  alt={product.name || product.barcode}
+                  className="w-full h-full object-cover group-hover:scale-105 transition-transform"
+                />
+                <span className="absolute bottom-1 right-1 p-1 rounded bg-black/65 text-white">
+                  <ZoomIn className="w-3 h-3" />
+                </span>
+              </button>
+            ) : (
+              <button
+                type="button"
+                disabled={updatingPhoto}
+                onClick={() => photoInputRef.current?.click()}
+                className="w-20 h-20 rounded-xl border-2 border-dashed border-orange-300 bg-orange-50/60 hover:bg-orange-100 text-orange-700 flex flex-col items-center justify-center gap-1 text-[11px] font-semibold transition"
+              >
+                <Camera className="w-5 h-5" />
+                <span>{updatingPhoto ? "Đang nén" : "Chụp ảnh"}</span>
+              </button>
+            )}
+
+            {displayImage && (
+              <button
+                type="button"
+                disabled={updatingPhoto}
+                onClick={() => photoInputRef.current?.click()}
+                className="inline-flex items-center gap-1 text-[11px] font-semibold text-orange-700 hover:underline"
+              >
+                <Camera className="w-3 h-3" />
+                <span>{updatingPhoto ? "Đang nén..." : "Đổi ảnh"}</span>
+              </button>
+            )}
+          </div>
+
+          {/* Barcode Primary Title + Optional Product Name */}
+          <div className="flex-1 min-w-0">
+            <div className="font-mono text-2xl sm:text-3xl font-black tracking-tight text-slate-900 break-all">
+              {product.barcode}
             </div>
-            <h2 className="text-xl font-bold text-slate-900 mt-2">{product.name}</h2>
-            <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-slate-500 mt-1">
-              <span>Mã nội bộ: <strong className="text-slate-700">{product.internalCode || "—"}</strong></span>
-              <span>Báo date trước: <strong className="text-slate-700">{effectiveAlertDays} ngày</strong></span>
-              <span>Tổng tồn: <strong className="text-sky-700">{totalQty}</strong></span>
+            <div className="text-base font-semibold text-slate-600 mt-0.5">
+              {product.name?.trim() ? product.name : "Chưa đặt tên"}
             </div>
+            <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-slate-500 mt-1.5">
+              <span>
+                Mã nội bộ:{" "}
+                <strong className="text-slate-700">{product.internalCode || "—"}</strong>
+              </span>
+              <span>
+                Báo date trước:{" "}
+                <strong className="text-slate-700">{effectiveAlertDays} ngày</strong>
+              </span>
+              <span>
+                Tổng tồn: <strong className="text-orange-700">{totalQty}</strong>
+              </span>
+            </div>
+          </div>
+        </div>
+
+        {/* Map Zones + Primary CTA */}
+        <div className="flex flex-wrap items-center justify-between gap-2.5 pt-2 border-t border-slate-100">
+          <div className="flex flex-wrap items-center gap-1.5">
+            {zoneIds.length > 0 ? (
+              zoneIds.map((id) => {
+                const blk = mapBlocks.find((b) => b.id === id);
+                return (
+                  <span
+                    key={id}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-bold text-white shadow-xs"
+                    style={{ backgroundColor: blk?.color || "#ea580c" }}
+                  >
+                    <MapPin className="w-3 h-3" />
+                    <span>{blk?.label || id}</span>
+                  </span>
+                );
+              })
+            ) : (
+              <span className="text-xs text-slate-400">Chưa gắn vị trí kệ/tủ</span>
+            )}
+
+            {floorMap && (
+              <button
+                type="button"
+                onClick={() => setShowMapModal(true)}
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full border border-orange-300 bg-orange-50 hover:bg-orange-100 text-orange-800 text-xs font-bold transition"
+              >
+                <MapPin className="w-3.5 h-3.5" />
+                <span>Xem trên Sơ đồ 2D</span>
+              </button>
+            )}
           </div>
 
           <button
             type="button"
             onClick={() => setShowAddBatch((v) => !v)}
             className={cn(
-              "inline-flex items-center gap-1.5 rounded-xl bg-sky-600 hover:bg-sky-700 text-white font-semibold px-4 transition-colors",
+              "inline-flex items-center gap-1.5 rounded-xl bg-orange-600 hover:bg-orange-700 text-white font-bold px-4 transition-colors shadow-xs",
               coldRoomMode ? "py-3.5 text-base" : "py-2.5 text-sm"
             )}
           >
@@ -190,67 +443,123 @@ export function ProductScanCard({
           </div>
           <div className="bg-slate-50 rounded-xl p-2.5">
             <div className="text-slate-400">Thời gian nhập</div>
-            <div className="font-medium text-slate-700 mt-0.5">{formatDateTime(product.createdAt)}</div>
+            <div className="font-medium text-slate-700 mt-0.5">
+              {formatDateTime(product.createdAt)}
+            </div>
           </div>
           <div className="bg-slate-50 rounded-xl p-2.5">
             <div className="text-slate-400">Thời gian sửa</div>
-            <div className="font-medium text-slate-700 mt-0.5">{formatDateTime(product.updatedAt)}</div>
+            <div className="font-medium text-slate-700 mt-0.5">
+              {formatDateTime(product.updatedAt)}
+            </div>
           </div>
 
-          {customFields.map((cf) => (
-            <div key={cf.id} className="bg-sky-50/60 rounded-xl p-2.5 border border-sky-100">
-              <div className="text-sky-700/80">{cf.label}</div>
-              <div className="font-semibold text-slate-800 mt-0.5">
-                {String(product.customData?.[cf.key] ?? "—")}
-              </div>
+          {visibleCustomFields.map((cf) => (
+            <div
+              key={cf.id}
+              className={cn(
+                "bg-orange-50/50 rounded-xl p-2.5 border border-orange-100",
+                cf.fieldType === "RICH_TEXT" || cf.fieldType === "LONG_TEXT"
+                  ? "col-span-2 sm:col-span-4"
+                  : ""
+              )}
+            >
+              <div className="text-orange-800/80 font-medium mb-1">{cf.label}</div>
+              <DynamicFieldDisplay
+                field={cf}
+                value={product.customData?.[cf.key]}
+                mapBlocks={mapBlocks}
+                compact
+              />
             </div>
           ))}
         </div>
 
-        {/* Inline Add Batch Form */}
+        {/* Inline Add Batch Form with MFG Duration Auto-Calculator & Stepper */}
         {showAddBatch && (
           <form
-            onSubmit={handleAddBatch}
-            className="p-4 rounded-xl bg-sky-50 border border-sky-200 space-y-3"
+            onSubmit={handleAddBatchSubmit}
+            className="p-4 rounded-xl bg-orange-50/70 border border-orange-200 space-y-3"
           >
-            <div className="font-semibold text-sm text-sky-900">Nhập thêm lô mới</div>
+            <div className="font-bold text-sm text-orange-950">Nhập thêm lô mới</div>
+
+            {/* MFG + Duration -> Auto-calc EXP */}
             <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
               <label className="block space-y-1">
-                <span className="text-xs text-slate-600">NSX</span>
+                <span className="text-xs font-medium text-slate-700">NSX</span>
                 <input
                   type="date"
                   value={mfgDate}
-                  onChange={(e) => setMfgDate(e.target.value)}
-                  className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-sm"
+                  onChange={(e) => {
+                    const nextMfg = e.target.value;
+                    setMfgDate(nextMfg);
+                    syncExpFromMfg(nextMfg, durationAmount, durationUnit);
+                  }}
+                  className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-sm"
                 />
               </label>
+
+              <div className="space-y-1">
+                <span className="text-xs font-medium text-slate-700">
+                  Thời hạn từ NSX
+                </span>
+                <NumberStepper
+                  value={durationAmount}
+                  min={0}
+                  size={stepperSize}
+                  onChange={(n) => {
+                    setDurationAmount(n);
+                    syncExpFromMfg(mfgDate, n, durationUnit);
+                  }}
+                />
+              </div>
+
               <label className="block space-y-1">
-                <span className="text-xs font-medium text-slate-700">HSD *</span>
+                <span className="text-xs font-medium text-slate-700">Đơn vị</span>
+                <select
+                  value={durationUnit}
+                  onChange={(e) => {
+                    const nextUnit = e.target.value as "days" | "months" | "years";
+                    setDurationUnit(nextUnit);
+                    syncExpFromMfg(mfgDate, durationAmount, nextUnit);
+                  }}
+                  className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-sm h-12"
+                >
+                  <option value="days">Ngày</option>
+                  <option value="months">Tháng</option>
+                  <option value="years">Năm</option>
+                </select>
+              </label>
+
+              <label className="block space-y-1">
+                <span className="text-xs font-bold text-orange-900">HSD *</span>
                 <input
                   required
                   type="date"
                   value={expDate}
                   onChange={(e) => setExpDate(e.target.value)}
-                  className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-sm"
+                  className="w-full rounded-xl border-2 border-orange-300 bg-white px-3 py-2.5 text-sm font-semibold"
                 />
               </label>
-              <label className="block space-y-1">
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div className="space-y-1">
                 <span className="text-xs font-medium text-slate-700">Số lượng *</span>
-                <input
-                  required
-                  type="number"
-                  min={1}
+                <NumberStepper
                   value={qty}
-                  onChange={(e) => setQty(Number(e.target.value))}
-                  className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-sm"
+                  min={1}
+                  size={stepperSize}
+                  onChange={setQty}
                 />
-              </label>
+              </div>
+
               <label className="block space-y-1">
-                <span className="text-xs text-slate-600">Phương án xử lý</span>
+                <span className="text-xs font-medium text-slate-700">Phương án xử lý</span>
                 <select
                   value={ruleId}
                   onChange={(e) => setRuleId(e.target.value)}
-                  className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-sm"
+                  className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-sm h-12"
                 >
                   <option value="">Theo mặc định SP</option>
                   {handlingRules.map((r) => (
@@ -261,22 +570,59 @@ export function ProductScanCard({
                 </select>
               </label>
             </div>
-            <div className="flex justify-end gap-2">
-              <button
-                type="button"
-                onClick={() => setShowAddBatch(false)}
-                className="px-3.5 py-2 rounded-lg text-xs font-medium text-slate-600 hover:bg-white"
-              >
-                Huỷ
-              </button>
-              <button
-                type="submit"
-                disabled={busyId === "add"}
-                className="px-4 py-2 rounded-lg bg-sky-600 text-white text-xs font-semibold hover:bg-sky-700"
-              >
-                {busyId === "add" ? "Đang lưu..." : "Lưu lô hàng"}
-              </button>
-            </div>
+
+            {/* Duplicate EXP Prompt */}
+            {mergePromptBatch ? (
+              <div className="p-3.5 rounded-xl bg-amber-50 border-2 border-amber-400 space-y-2.5">
+                <div className="text-xs font-bold text-amber-950">
+                  Sản phẩm đã có lô đang bán trùng HSD ({formatDate(mergePromptBatch.expDate)}, tồn hiện tại: {mergePromptBatch.quantity}). Bạn muốn xử lý thế nào?
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    disabled={busyId === "add"}
+                    onClick={() => void submitBatch(true, mergePromptBatch.id)}
+                    className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-orange-600 hover:bg-orange-700 text-white text-xs font-bold"
+                  >
+                    <GitMerge className="w-4 h-4" />
+                    <span>Cộng dồn vào lô hiện có</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={busyId === "add"}
+                    onClick={() => void submitBatch(false)}
+                    className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-[#5c3a21] hover:bg-[#4a2e1a] text-white text-xs font-bold"
+                  >
+                    <PlusSquare className="w-4 h-4" />
+                    <span>Tạo lô riêng</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setMergePromptBatch(null)}
+                    className="px-3 py-2 rounded-xl text-xs font-semibold text-slate-600 hover:bg-white"
+                  >
+                    Quay lại
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <div className="flex justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setShowAddBatch(false)}
+                  className="px-3.5 py-2 rounded-lg text-xs font-medium text-slate-600 hover:bg-white"
+                >
+                  Huỷ
+                </button>
+                <button
+                  type="submit"
+                  disabled={busyId === "add"}
+                  className="px-4 py-2.5 rounded-xl bg-orange-600 text-white text-xs font-bold hover:bg-orange-700"
+                >
+                  {busyId === "add" ? "Đang lưu..." : "Lưu lô hàng"}
+                </button>
+              </div>
+            )}
           </form>
         )}
       </div>
@@ -391,20 +737,18 @@ export function ProductScanCard({
                       Chuyển sang Hàng chờ xử lý
                     </div>
                     <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-                      <input
-                        type="number"
+                      <NumberStepper
+                        value={pullQty}
                         min={1}
                         max={batch.quantity}
-                        value={pullQty}
-                        onChange={(e) => setPullQty(Number(e.target.value))}
-                        className="rounded-lg border border-amber-300 bg-white px-2.5 py-2 text-sm"
-                        placeholder="Số lượng thu"
+                        size={stepperSize}
+                        onChange={setPullQty}
                       />
                       <input
                         type="text"
                         value={pullNote}
                         onChange={(e) => setPullNote(e.target.value)}
-                        className="sm:col-span-2 rounded-lg border border-amber-300 bg-white px-2.5 py-2 text-sm"
+                        className="sm:col-span-2 rounded-xl border border-amber-300 bg-white px-3 py-2 text-sm"
                         placeholder="Ghi chú (VD: Trả NCC, cận date 3 ngày...)"
                       />
                     </div>
@@ -431,6 +775,101 @@ export function ProductScanCard({
           })
         )}
       </div>
+
+      {/* Product Image Zoom Modal */}
+      {zoomedImage && displayImage && (
+        <div
+          className="fixed inset-0 z-50 bg-black/85 flex items-center justify-center p-4"
+          onClick={() => setZoomedImage(false)}
+        >
+          <button
+            type="button"
+            onClick={() => setZoomedImage(false)}
+            className="absolute top-4 right-4 p-2 rounded-full bg-white/15 text-white hover:bg-white/25"
+            aria-label="Đóng ảnh"
+          >
+            <X className="w-6 h-6" />
+          </button>
+          {/* eslint-disable-next-line @next/next/no-img-element */}
+          <img
+            src={displayImage}
+            alt={product.name || product.barcode}
+            className="max-w-full max-h-[85vh] rounded-2xl object-contain shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          />
+        </div>
+      )}
+
+      {/* 2D Floor Map Modal with Blinking Product Zones */}
+      {showMapModal && floorMap && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-950/75 flex items-center justify-center p-3 sm:p-5"
+          onClick={() => setShowMapModal(false)}
+        >
+          <div
+            className="bg-white rounded-2xl border border-slate-200 w-full max-w-4xl p-4 sm:p-5 space-y-3 max-h-[90vh] overflow-auto"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between gap-2">
+              <div>
+                <h3 className="font-bold text-slate-900">
+                  {floorMap.name} — Vị trí mã {product.barcode}
+                </h3>
+                <p className="text-xs text-slate-500">
+                  Các ô tủ/kệ chứa sản phẩm đang nhấp nháy màu cam
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowMapModal(false)}
+                className="p-1.5 rounded-lg text-slate-500 hover:bg-slate-100"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div
+              className="relative w-full overflow-hidden rounded-xl border border-slate-200 bg-slate-50"
+              style={{
+                aspectRatio: `${floorMap.width || 1000} / ${floorMap.height || 620}`,
+              }}
+            >
+              {mapBlocks.map((blk) => {
+                const isTarget = zoneIds.includes(blk.id);
+                const leftPct = (blk.x / (floorMap.width || 1000)) * 100;
+                const topPct = (blk.y / (floorMap.height || 620)) * 100;
+                const wPct = (blk.w / (floorMap.width || 1000)) * 100;
+                const hPct = (blk.h / (floorMap.height || 620)) * 100;
+
+                return (
+                  <div
+                    key={blk.id}
+                    style={{
+                      left: `${leftPct}%`,
+                      top: `${topPct}%`,
+                      width: `${wPct}%`,
+                      height: `${hPct}%`,
+                      backgroundColor: blk.color,
+                      color: blk.textColor || "#ffffff",
+                    }}
+                    className={cn(
+                      "absolute rounded-lg flex flex-col items-center justify-center p-1 text-center font-bold text-[10px] sm:text-xs shadow-xs transition-all",
+                      isTarget
+                        ? "animate-pulse ring-4 ring-orange-500 ring-offset-2 z-10 scale-[1.03] shadow-lg"
+                        : "opacity-55"
+                    )}
+                  >
+                    {isTarget && (
+                      <MapPin className="w-3.5 h-3.5 mb-0.5 text-yellow-200 animate-bounce" />
+                    )}
+                    <span className="line-clamp-2 leading-tight">{blk.label}</span>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

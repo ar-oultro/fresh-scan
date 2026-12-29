@@ -2,6 +2,7 @@ import type { Metadata, Viewport } from "next";
 import { Geist, Geist_Mono } from "next/font/google";
 import "./globals.css";
 import { AppShell } from "@/components/layout/AppShell";
+import { SettingsProvider } from "@/components/settings/SettingsContext";
 
 const geistSans = Geist({
   variable: "--font-geist-sans",
@@ -14,18 +15,19 @@ const geistMono = Geist_Mono({
 });
 
 export const metadata: Metadata = {
-  title: "FreshScan — Quản lý HSD Hàng Đông Mát",
-  description: "Phần mềm PWA quét mã vạch & quản lý hạn sử dụng hàng đông mát siêu thị",
+  title: "FujiMart FreshScan — Quản lý HSD Đông – Mát",
+  description:
+    "Phần mềm PWA quét mã vạch & quản lý hạn sử dụng hàng đông mát siêu thị FujiMart",
   manifest: "/manifest.json",
   appleWebApp: {
     capable: true,
     statusBarStyle: "default",
-    title: "FreshScan",
+    title: "FujiMart FreshScan",
   },
 };
 
 export const viewport: Viewport = {
-  themeColor: "#0284c7",
+  themeColor: "#2C1D14",
   width: "device-width",
   initialScale: 1,
   maximumScale: 1,
@@ -41,8 +43,10 @@ export default function RootLayout({
       lang="vi"
       className={`${geistSans.variable} ${geistMono.variable} h-full antialiased`}
     >
-      <body className="min-h-full bg-slate-50 text-slate-900">
-        <AppShell>{children}</AppShell>
+      <body className="min-h-full bg-[#231710] text-[#FDF6EC]">
+        <SettingsProvider>
+          <AppShell>{children}</AppShell>
+        </SettingsProvider>
       </body>
     </html>
   );

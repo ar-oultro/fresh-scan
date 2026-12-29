@@ -10,10 +10,13 @@ export async function GET(
     const cleanBarcode = decodeURIComponent(barcode).trim();
 
     if (!cleanBarcode) {
-      return NextResponse.json({ error: "Mã vạch không hợp lệ" }, { status: 400 });
+      return NextResponse.json(
+        { error: "Mã vạch không hợp lệ" },
+        { status: 400 }
+      );
     }
 
-    const [product, customFields, handlingRules, suppliers] = await Promise.all([
+    const [rawProduct, customFields, handlingRules, suppliers] = await Promise.all([
       prisma.product.findUnique({
         where: { barcode: cleanBarcode },
         include: {
@@ -35,9 +38,21 @@ export async function GET(
         orderBy: { daysBeforeExpiry: "asc" },
       }),
       prisma.supplier.findMany({
-        orderBy: { name: "asc" },
+        orderBy: [{ code: "asc" }, { name: "asc" }],
       }),
     ]);
+
+    const product = rawProduct
+      ? {
+          ...rawProduct,
+          imageData: rawProduct.imageData ?? null,
+          mapZoneIds: Array.isArray(rawProduct.mapZoneIds)
+            ? rawProduct.mapZoneIds.map(String).filter(Boolean)
+            : rawProduct.mapZoneId
+              ? [rawProduct.mapZoneId]
+              : [],
+        }
+      : null;
 
     return NextResponse.json({
       found: Boolean(product),

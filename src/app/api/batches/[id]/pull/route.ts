@@ -18,7 +18,10 @@ export async function POST(
     const parsed = pullSchema.safeParse(body);
     if (!parsed.success) {
       return NextResponse.json(
-        { error: parsed.error.issues[0]?.message || "Dữ liệu thu hàng không hợp lệ" },
+        {
+          error:
+            parsed.error.issues[0]?.message || "Dữ liệu thu hàng không hợp lệ",
+        },
         { status: 400 }
       );
     }
@@ -29,10 +32,16 @@ export async function POST(
     });
 
     if (!existing) {
-      return NextResponse.json({ error: "Không tìm thấy lô hàng" }, { status: 404 });
+      return NextResponse.json(
+        { error: "Không tìm thấy lô hàng" },
+        { status: 404 }
+      );
     }
 
-    const pullQty = Math.min(parsed.data.quantity ?? existing.quantity, existing.quantity);
+    const pullQty = Math.min(
+      parsed.data.quantity ?? existing.quantity,
+      existing.quantity
+    );
     const remainingQty = Math.max(0, existing.quantity - pullQty);
 
     const result = await prisma.$transaction(async (tx) => {
@@ -60,12 +69,41 @@ export async function POST(
         },
       });
 
-      return { updatedBatch, pendingItem };
+      const log = await tx.auditLog.create({
+        data: {
+          action: "BATCH_PULL",
+          entityType: "BATCH",
+          entityId: existing.id,
+          summary: `Thu hàng ${existing.product.barcode}${existing.product.name ? ` (${existing.product.name})` : ""} SL ${pullQty}`,
+          beforeData: {
+            batchId: existing.id,
+            quantity: existing.quantity,
+            status: existing.status,
+          },
+          afterData: {
+            pendingItemId: pendingItem.id,
+            pulledQty: pullQty,
+            pulledQuantity: pullQty,
+          },
+        },
+      });
+
+      return { updatedBatch, pendingItem, log };
     });
 
-    return NextResponse.json(result, { status: 201 });
+    return NextResponse.json(
+      {
+        batch: result.updatedBatch,
+        pendingItem: result.pendingItem,
+        auditLogId: result.log.id,
+      },
+      { status: 201 }
+    );
   } catch (error) {
     console.error("POST /api/batches/[id]/pull error:", error);
-    return NextResponse.json({ error: "Không thể thực hiện thu hàng" }, { status: 500 });
+    return NextResponse.json(
+      { error: "Không thể thực hiện thu hàng" },
+      { status: 500 }
+    );
   }
 }
