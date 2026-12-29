@@ -27,7 +27,12 @@ import {
 } from "lucide-react";
 import { cn, formatDateTime } from "@/lib/utils";
 import { useSettings } from "@/components/settings/SettingsContext";
+import { FujiBulkActionBar } from "@/components/ui/FujiBulkActionBar";
 import { FujiOverlayLoader, FujiPageLoader } from "@/components/ui/FujiLoading";
+import {
+  FujiPaginationBar,
+  useTablePagination,
+} from "@/components/ui/FujiTableShell";
 
 type TrashFilterType =
   | "ALL"
@@ -292,9 +297,25 @@ export default function TrashPage() {
     };
   }, [fetchTrash]);
 
+  const pagination = useTablePagination(items, "trash", 20);
+  const paginationProps = {
+    page: pagination.page,
+    totalPages: pagination.totalPages,
+    pageSize: pagination.pageSize,
+    totalItems: pagination.totalItems,
+    startIndex: pagination.startIndex,
+    endIndex: pagination.endIndex,
+    onPageChange: pagination.setPage,
+    onPageSizeChange: pagination.setPageSize,
+  };
+
   const selectedSet = useMemo(() => new Set(selectedIds), [selectedIds]);
-  const allVisibleSelected =
-    items.length > 0 && items.every((item) => selectedSet.has(item.id));
+  const pageIds = useMemo(
+    () => pagination.paginatedItems.map((item) => item.id),
+    [pagination.paginatedItems]
+  );
+  const allOnPageSelected =
+    pageIds.length > 0 && pageIds.every((id) => selectedSet.has(id));
 
   const toggleSelectItem = (id: string) => {
     setSelectedIds((prev) =>
@@ -303,11 +324,16 @@ export default function TrashPage() {
   };
 
   const toggleSelectAll = () => {
-    if (allVisibleSelected) {
-      setSelectedIds([]);
+    if (allOnPageSelected) {
+      const pageSet = new Set(pageIds);
+      setSelectedIds((prev) => prev.filter((id) => !pageSet.has(id)));
     } else {
-      setSelectedIds(items.map((item) => item.id));
+      setSelectedIds((prev) => Array.from(new Set([...prev, ...pageIds])));
     }
+  };
+
+  const selectAllOnPage = () => {
+    setSelectedIds((prev) => Array.from(new Set([...prev, ...pageIds])));
   };
 
   // Capacity progress calculations
@@ -658,15 +684,15 @@ export default function TrashPage() {
               onClick={toggleSelectAll}
               className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl border border-[#D9C3AC] bg-[#FAF3E8] hover:bg-[#F2E5D3] text-sm font-bold text-[#2A1A10] cursor-pointer self-start lg:self-auto"
             >
-              {allVisibleSelected ? (
+              {allOnPageSelected ? (
                 <CheckSquare className="w-5 h-5 text-[#4DA32F]" />
               ) : (
                 <Square className="w-5 h-5 text-[#8C7260]" />
               )}
               <span>
-                {allVisibleSelected
-                  ? `Bỏ chọn tất cả (${items.length})`
-                  : `Chọn tất cả (${items.length})`}
+                {allOnPageSelected
+                  ? `Bỏ chọn trang này (${pagination.paginatedItems.length})`
+                  : `Chọn cả trang (${pagination.paginatedItems.length})`}
               </span>
             </button>
           )}
@@ -725,7 +751,11 @@ export default function TrashPage() {
         </div>
       ) : (
         <div className="space-y-3">
-          {items.map((item) => {
+          <div className="fuji-card overflow-hidden">
+            <FujiPaginationBar {...paginationProps} compact />
+          </div>
+
+          {pagination.paginatedItems.map((item) => {
             const checked = selectedSet.has(item.id);
             const meta = ENTITY_META[item.entityType] ?? {
               label: item.entityType,
@@ -837,57 +867,41 @@ export default function TrashPage() {
               </article>
             );
           })}
-        </div>
-      )}
 
-      {/* Floating Bulk Action Bar */}
-      {selectedIds.length >= 1 && (
-        <div className="fixed bottom-24 md:bottom-6 left-4 right-4 md:left-[19rem] md:right-8 z-30">
-          <div className="max-w-5xl mx-auto rounded-2xl bg-[#2C1D14]/98 backdrop-blur-md border-2 border-[#F58220] text-[#FDF6EC] p-3.5 md:p-4 shadow-2xl flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-            <div className="flex items-center justify-between gap-3">
-              <div className="flex items-center gap-2.5">
-                <span className="inline-flex items-center justify-center min-w-[30px] h-[30px] px-2 rounded-full bg-[#F58220] text-white text-sm font-black">
-                  {selectedIds.length}
-                </span>
-                <span className="text-sm md:text-base font-bold">
-                  Đã chọn {selectedIds.length} mục
-                </span>
-              </div>
-              <button
-                type="button"
-                onClick={() => setSelectedIds([])}
-                className="text-xs font-bold text-[#E6D5C3] hover:text-white underline cursor-pointer"
-              >
-                Bỏ chọn
-              </button>
-            </div>
-
-            <div className="flex flex-wrap items-center gap-2.5">
-              <button
-                type="button"
-                disabled={busy}
-                onClick={() => void handleBulkRestore()}
-                className="fuji-btn-green flex-1 sm:flex-none"
-              >
-                <RotateCcw className="w-4 h-4" />
-                <span>Khôi phục đã chọn</span>
-              </button>
-
-              <button
-                type="button"
-                disabled={busy}
-                onClick={() =>
-                  setDeleteConfirm({ mode: "bulk", ids: [...selectedIds] })
-                }
-                className="inline-flex items-center justify-center gap-2 min-h-[48px] px-4 py-2.5 rounded-2xl font-bold text-white bg-[#DC2626] hover:bg-[#B91C1C] shadow-md transition-all cursor-pointer flex-1 sm:flex-none disabled:opacity-50"
-              >
-                <Trash2 className="w-4 h-4" />
-                <span>Xóa vĩnh viễn đã chọn</span>
-              </button>
-            </div>
+          <div className="fuji-card overflow-hidden">
+            <FujiPaginationBar {...paginationProps} />
           </div>
         </div>
       )}
+
+      <FujiBulkActionBar
+        selectedCount={selectedIds.length}
+        totalOnPage={pagination.paginatedItems.length}
+        onSelectAllPage={selectAllOnPage}
+        onClear={() => setSelectedIds([])}
+      >
+        <button
+          type="button"
+          disabled={busy}
+          onClick={() => void handleBulkRestore()}
+          className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#4DA32F] hover:bg-[#3E8724] text-white text-xs sm:text-sm font-bold cursor-pointer disabled:opacity-50"
+        >
+          <RotateCcw className="w-4 h-4" />
+          <span>Khôi phục đã chọn</span>
+        </button>
+
+        <button
+          type="button"
+          disabled={busy}
+          onClick={() =>
+            setDeleteConfirm({ mode: "bulk", ids: [...selectedIds] })
+          }
+          className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#DC2626] hover:bg-[#B91C1C] text-white text-xs sm:text-sm font-bold cursor-pointer disabled:opacity-50"
+        >
+          <Trash2 className="w-4 h-4" />
+          <span>Xóa vĩnh viễn đã chọn</span>
+        </button>
+      </FujiBulkActionBar>
 
       {/* Modal xác nhận xóa vĩnh viễn (1 mục hoặc nhiều mục) */}
       {deleteConfirm && (

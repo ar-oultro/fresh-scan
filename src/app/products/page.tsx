@@ -23,7 +23,12 @@ import { DynamicFieldDisplay } from "@/components/fields/DynamicFieldDisplay";
 import { FloorMapPreviewModal } from "@/components/map/FloorMapPreviewModal";
 import type { FloorMapDto } from "@/components/scan/types";
 import { useSettings } from "@/components/settings/SettingsContext";
+import { FujiBulkActionBar } from "@/components/ui/FujiBulkActionBar";
 import { FujiPageLoader } from "@/components/ui/FujiLoading";
+import {
+  FujiTableShell,
+  useTablePagination,
+} from "@/components/ui/FujiTableShell";
 import {
   calcAlertDateInfo,
   cn,
@@ -328,6 +333,18 @@ export default function ProductsPage() {
     });
   }, [baseFilteredItems, urgencyFilter, getProductPullAlert]);
 
+  const pagination = useTablePagination(filteredItems, "products", 20);
+  const paginationProps = {
+    page: pagination.page,
+    totalPages: pagination.totalPages,
+    pageSize: pagination.pageSize,
+    totalItems: pagination.totalItems,
+    startIndex: pagination.startIndex,
+    endIndex: pagination.endIndex,
+    onPageChange: pagination.setPage,
+    onPageSizeChange: pagination.setPageSize,
+  };
+
   const filteredIdSet = useMemo(
     () => new Set(filteredItems.map((i) => i.id)),
     [filteredItems]
@@ -338,15 +355,25 @@ export default function ProductsPage() {
     [selectedIds, filteredIdSet]
   );
 
-  const allSelected =
-    filteredItems.length > 0 && activeSelectedIds.length === filteredItems.length;
+  const pageIds = useMemo(
+    () => pagination.paginatedItems.map((p) => p.id),
+    [pagination.paginatedItems]
+  );
 
-  const toggleSelectAll = () => {
-    if (allSelected) {
-      setSelectedIds([]);
+  const allPageSelected =
+    pageIds.length > 0 && pageIds.every((id) => activeSelectedIds.includes(id));
+
+  const toggleSelectPage = () => {
+    if (allPageSelected) {
+      const pageSet = new Set(pageIds);
+      setSelectedIds((prev) => prev.filter((id) => !pageSet.has(id)));
     } else {
-      setSelectedIds(filteredItems.map((p) => p.id));
+      setSelectedIds((prev) => Array.from(new Set([...prev, ...pageIds])));
     }
+  };
+
+  const selectAllOnPage = () => {
+    setSelectedIds((prev) => Array.from(new Set([...prev, ...pageIds])));
   };
 
   const toggleSelectOne = (id: string) => {
@@ -404,11 +431,41 @@ export default function ProductsPage() {
   };
 
   const handleDelete = async (id: string) => {
-    if (!confirm("Xoá sản phẩm và toàn bộ lô liên quan?")) return;
+    if (!confirm("Đưa sản phẩm và toàn bộ lô liên quan vào Thùng rác?")) return;
     const res = await fetch(`/api/products/${id}`, { method: "DELETE" });
     if (res.ok) {
-      showToast("Đã xoá sản phẩm");
+      window.dispatchEvent(new Event("fuji-trash-updated"));
+      showToast("Đã đưa sản phẩm vào Thùng rác");
       await loadAll();
+    }
+  };
+
+  const handleBulkDelete = async () => {
+    if (activeSelectedIds.length === 0) return;
+    if (
+      !confirm(
+        `Đưa ${activeSelectedIds.length} sản phẩm đã chọn (và các lô liên quan) vào Thùng rác?`
+      )
+    ) {
+      return;
+    }
+    setBulkBusy(true);
+    try {
+      const results = await Promise.all(
+        activeSelectedIds.map(async (id) => {
+          const res = await fetch(`/api/products/${id}`, { method: "DELETE" });
+          return res.ok;
+        })
+      );
+      const okCount = results.filter(Boolean).length;
+      window.dispatchEvent(new Event("fuji-trash-updated"));
+      setSelectedIds([]);
+      showToast(`Đã đưa ${okCount}/${activeSelectedIds.length} sản phẩm vào Thùng rác`);
+      await loadAll();
+    } catch {
+      showToast("Lỗi khi đưa sản phẩm vào Thùng rác", undefined, { isError: true });
+    } finally {
+      setBulkBusy(false);
     }
   };
 
@@ -896,48 +953,47 @@ export default function ProductsPage() {
       {loading ? (
         <FujiPageLoader message="Đang tải danh sách Theo dõi HSD..." />
       ) : (
-      <div className="fuji-card overflow-hidden">
-        <div className="overflow-x-auto">
-          <table className="w-full text-sm text-left">
-            <thead className="bg-[#FAF3E8] border-b border-[#E6D5C3] text-xs text-[#6B5344] uppercase font-bold">
+      <FujiTableShell pagination={paginationProps}>
+        <table className="w-full text-sm text-left">
+          <thead className="bg-[#FAF3E8] border-b border-[#E6D5C3] text-xs text-[#6B5344] uppercase font-bold">
+            <tr>
+              <th className="px-3 py-3.5 w-10">
+                <input
+                  type="checkbox"
+                  checked={allPageSelected}
+                  onChange={toggleSelectPage}
+                  aria-label="Chọn tất cả trên trang này"
+                  className="w-4 h-4 accent-[#F58220] cursor-pointer"
+                />
+              </th>
+              <th className="px-3 py-3.5">Ảnh</th>
+              <th className="px-4 py-3.5 sticky left-0 bg-[#FAF3E8] z-10">
+                Mã vạch / Tên SP
+              </th>
+              <th className="px-4 py-3.5">Vị trí Sơ đồ 2D</th>
+              <th className="px-4 py-3.5">HSD gần nhất</th>
+              <th className="px-4 py-3.5">Ngày thu khỏi quầy</th>
+              <th className="px-4 py-3.5">Ngày xử lý / báo date</th>
+              <th className="px-4 py-3.5">Tồn</th>
+              <th className="px-4 py-3.5">Nhà cung cấp</th>
+              <th className="px-4 py-3.5">Phương án</th>
+              {visibleFields.map((f) => (
+                <th key={f.id} className="px-4 py-3.5 text-[#DE6E12]">
+                  {f.label}
+                </th>
+              ))}
+              <th className="px-4 py-3.5 text-right">Thao tác 1 chạm</th>
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-[#EFE2D0]">
+            {pagination.paginatedItems.length === 0 ? (
               <tr>
-                <th className="px-3 py-3.5 w-10">
-                  <input
-                    type="checkbox"
-                    checked={allSelected}
-                    onChange={toggleSelectAll}
-                    aria-label="Chọn tất cả"
-                    className="w-4 h-4 accent-[#F58220] cursor-pointer"
-                  />
-                </th>
-                <th className="px-3 py-3.5">Ảnh</th>
-                <th className="px-4 py-3.5 sticky left-0 bg-[#FAF3E8] z-10">
-                  Mã vạch / Tên SP
-                </th>
-                <th className="px-4 py-3.5">Vị trí Sơ đồ 2D</th>
-                <th className="px-4 py-3.5">HSD gần nhất</th>
-                <th className="px-4 py-3.5">Ngày thu khỏi quầy</th>
-                <th className="px-4 py-3.5">Ngày xử lý / báo date</th>
-                <th className="px-4 py-3.5">Tồn</th>
-                <th className="px-4 py-3.5">Nhà cung cấp</th>
-                <th className="px-4 py-3.5">Phương án</th>
-                {visibleFields.map((f) => (
-                  <th key={f.id} className="px-4 py-3.5 text-[#DE6E12]">
-                    {f.label}
-                  </th>
-                ))}
-                <th className="px-4 py-3.5 text-right">Thao tác 1 chạm</th>
+                <td colSpan={12 + visibleFields.length} className="px-4 py-12 text-center text-[#6B5344]">
+                  Không có sản phẩm đang có lô ACTIVE phù hợp bộ lọc.
+                </td>
               </tr>
-            </thead>
-            <tbody className="divide-y divide-[#EFE2D0]">
-              {filteredItems.length === 0 ? (
-                <tr>
-                  <td colSpan={11 + visibleFields.length} className="px-4 py-12 text-center text-[#6B5344]">
-                    Không có sản phẩm đang có lô ACTIVE phù hợp bộ lọc.
-                  </td>
-                </tr>
-              ) : (
-                filteredItems.map((p) => {
+            ) : (
+              pagination.paginatedItems.map((p) => {
                   const nearest = p.batches[0];
                   const totalQty = p.batches.reduce((s, b) => s + b.quantity, 0);
                   const pullAlert = nearest ? getProductPullAlert(p, nearest) : null;
@@ -1245,57 +1301,55 @@ export default function ProductsPage() {
                   );
                 })
               )}
-            </tbody>
-          </table>
-        </div>
-      </div>
+          </tbody>
+        </table>
+      </FujiTableShell>
       )}
 
       {/* Floating Bulk Action Bar */}
-      {activeSelectedIds.length > 0 && (
-        <div className="fixed bottom-22 md:bottom-6 left-1/2 -translate-x-1/2 z-40 w-[calc(100%-1.5rem)] max-w-3xl bg-[#2C1D14] border-2 border-[#F58220] text-[#FDF6EC] rounded-2xl shadow-2xl p-3 sm:px-5 flex flex-wrap items-center justify-between gap-2.5">
-          <div className="text-xs sm:text-sm font-bold">
-            Đã chọn <span className="text-[#F58220] text-base">{activeSelectedIds.length}</span> sản phẩm
-          </div>
-          <div className="flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              disabled={bulkBusy}
-              onClick={handleBulkSoldOut}
-              className="fuji-btn-green text-xs sm:text-sm px-3.5 py-2 min-h-[40px]"
-            >
-              <CheckCircle2 className="w-4 h-4" />
-              <span>Báo bán hết hàng loạt</span>
-            </button>
-            <button
-              type="button"
-              disabled={bulkBusy}
-              onClick={handleBulkPull}
-              className="fuji-btn-primary text-xs sm:text-sm px-3.5 py-2 min-h-[40px]"
-            >
-              <ArchiveRestore className="w-4 h-4" />
-              <span>Thu hàng loạt</span>
-            </button>
-            <button
-              type="button"
-              disabled={bulkBusy}
-              onClick={handleExportSelected}
-              className="fuji-btn-wood text-xs sm:text-sm px-3.5 py-2 min-h-[40px]"
-            >
-              <Download className="w-4 h-4 text-[#5CC438]" />
-              <span>Xuất Excel mục đã chọn</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setSelectedIds([])}
-              className="p-2 rounded-xl text-[#E6D5C3] hover:bg-white/10"
-              aria-label="Bỏ chọn"
-            >
-              <X className="w-4 h-4" />
-            </button>
-          </div>
-        </div>
-      )}
+      <FujiBulkActionBar
+        selectedCount={activeSelectedIds.length}
+        totalOnPage={pagination.paginatedItems.length}
+        onSelectAllPage={!allPageSelected ? selectAllOnPage : undefined}
+        onClear={() => setSelectedIds([])}
+      >
+        <button
+          type="button"
+          disabled={bulkBusy}
+          onClick={handleBulkSoldOut}
+          className="fuji-btn-green text-xs sm:text-sm px-3.5 py-2 min-h-[40px]"
+        >
+          <CheckCircle2 className="w-4 h-4" />
+          <span>Báo bán hết hàng loạt</span>
+        </button>
+        <button
+          type="button"
+          disabled={bulkBusy}
+          onClick={handleBulkPull}
+          className="fuji-btn-primary text-xs sm:text-sm px-3.5 py-2 min-h-[40px]"
+        >
+          <ArchiveRestore className="w-4 h-4" />
+          <span>Thu hàng loạt</span>
+        </button>
+        <button
+          type="button"
+          disabled={bulkBusy}
+          onClick={handleExportSelected}
+          className="fuji-btn-wood text-xs sm:text-sm px-3.5 py-2 min-h-[40px]"
+        >
+          <Download className="w-4 h-4 text-[#5CC438]" />
+          <span>Xuất Excel đã chọn</span>
+        </button>
+        <button
+          type="button"
+          disabled={bulkBusy}
+          onClick={() => void handleBulkDelete()}
+          className="inline-flex items-center gap-1.5 rounded-xl bg-red-600 hover:bg-red-700 text-white font-bold text-xs sm:text-sm px-3.5 py-2 min-h-[40px] shadow-sm disabled:opacity-50"
+        >
+          <Trash2 className="w-4 h-4" />
+          <span>Đưa vào Thùng rác</span>
+        </button>
+      </FujiBulkActionBar>
 
       {/* 2D Map Preview Modal */}
       {mapPreview && (

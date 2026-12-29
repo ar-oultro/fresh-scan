@@ -134,24 +134,51 @@ export function AppShell({ children }: { children: React.ReactNode }) {
 
   const moreActive = MOBILE_MORE_NAV.some((item) => isRouteActive(pathname, item.href));
 
+  const extra = (settings.extra ?? {}) as Record<string, unknown>;
+  const customBgImage =
+    typeof extra.customBgImage === "string" && extra.customBgImage.trim()
+      ? extra.customBgImage.trim()
+      : "/images/fujimart-bg.jpg";
+  const bgFit =
+    extra.bgFit === "contain" || extra.bgFit === "fill" || extra.bgFit === "repeat"
+      ? extra.bgFit
+      : "cover";
+  const bgPosition =
+    extra.bgPosition === "top" ||
+    extra.bgPosition === "bottom" ||
+    extra.bgPosition === "left" ||
+    extra.bgPosition === "right"
+      ? extra.bgPosition
+      : "center";
+
+  const bgSizeCss =
+    bgFit === "fill"
+      ? "100% 100%"
+      : bgFit === "repeat"
+      ? "auto"
+      : bgFit;
+  const bgRepeatCss = bgFit === "repeat" ? "repeat" : "no-repeat";
+
   return (
     <div className="relative min-h-screen text-[#FDF6EC] flex flex-col md:flex-row">
-      {/* Lớp nền gỗ trầm cố định + hình nền FujiMart mờ có thể chỉnh trong Cài đặt */}
-      <div className="fixed inset-0 -z-20 bg-gradient-to-br from-[#231710] via-[#2E1F16] to-[#1E130D]" />
+      {/* Lớp hình nền FujiMart / ảnh tùy chỉnh hiển thị ở z-0 trên nền gỗ trầm */}
       <div
         aria-hidden="true"
-        className="fixed inset-0 -z-10 pointer-events-none overflow-hidden"
+        className="fixed inset-0 z-0 pointer-events-none overflow-hidden"
       >
         <div
-          className="absolute inset-0 bg-cover bg-center bg-no-repeat transition-[opacity,filter] duration-200"
+          className="absolute inset-0 transition-[opacity,filter] duration-200"
           style={{
-            backgroundImage: "url('/images/fujimart-bg.jpg')",
-            opacity: "var(--fuji-bg-opacity, 0.18)",
+            backgroundImage: `url("${customBgImage}")`,
+            backgroundSize: bgSizeCss,
+            backgroundPosition: bgPosition,
+            backgroundRepeat: bgRepeatCss,
+            opacity: "var(--fuji-bg-opacity, 0.25)",
             filter: "blur(var(--fuji-bg-blur, 6px))",
-            transform: "scale(1.06)",
+            transform: bgFit === "cover" ? "scale(1.06)" : "none",
           }}
         />
-        <div className="absolute inset-0 bg-gradient-to-b from-[#231710]/70 via-[#2E1F16]/55 to-[#231710]/85" />
+        <div className="absolute inset-0 bg-gradient-to-b from-[#231710]/55 via-[#2E1F16]/40 to-[#231710]/70" />
       </div>
 
       {/* Desktop Sidebar */}
@@ -271,7 +298,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       </header>
 
       {/* Main Content */}
-      <main className="flex-1 md:pl-72 pb-24 md:pb-10 min-w-0">
+      <main className="relative z-10 flex-1 md:pl-72 pb-24 md:pb-10 min-w-0">
         <div className="max-w-7xl mx-auto p-4 md:p-6 lg:p-8">{children}</div>
       </main>
 

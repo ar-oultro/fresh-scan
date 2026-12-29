@@ -3,7 +3,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import {
-  CheckSquare,
   Columns3,
   Download,
   MapPin,
@@ -28,7 +27,12 @@ import {
 } from "@/components/pending/PendingMetaModals";
 import type { FloorMapDto } from "@/components/scan/types";
 import { useSettings } from "@/components/settings/SettingsContext";
+import { FujiBulkActionBar } from "@/components/ui/FujiBulkActionBar";
 import { FujiPageLoader } from "@/components/ui/FujiLoading";
+import {
+  FujiTableShell,
+  useTablePagination,
+} from "@/components/ui/FujiTableShell";
 import {
   calcAlertDateInfo,
   cn,
@@ -255,6 +259,18 @@ export default function PendingPage() {
     });
   }, [items, productMap, supplierFilter, query]);
 
+  const pagination = useTablePagination(filteredItems, "pending", 20);
+  const paginationProps = {
+    page: pagination.page,
+    totalPages: pagination.totalPages,
+    pageSize: pagination.pageSize,
+    totalItems: pagination.totalItems,
+    startIndex: pagination.startIndex,
+    endIndex: pagination.endIndex,
+    onPageChange: pagination.setPage,
+    onPageSizeChange: pagination.setPageSize,
+  };
+
   const filteredIdSet = useMemo(
     () => new Set(filteredItems.map((i) => i.id)),
     [filteredItems]
@@ -265,12 +281,25 @@ export default function PendingPage() {
     [selectedIds, filteredIdSet]
   );
 
-  const allSelected =
-    filteredItems.length > 0 && activeSelectedIds.length === filteredItems.length;
+  const pageIds = useMemo(
+    () => pagination.paginatedItems.map((i) => i.id),
+    [pagination.paginatedItems]
+  );
 
-  const toggleSelectAll = () => {
-    if (allSelected) setSelectedIds([]);
-    else setSelectedIds(filteredItems.map((i) => i.id));
+  const allPageSelected =
+    pageIds.length > 0 && pageIds.every((id) => activeSelectedIds.includes(id));
+
+  const toggleSelectPage = () => {
+    if (allPageSelected) {
+      const pageSet = new Set(pageIds);
+      setSelectedIds((prev) => prev.filter((id) => !pageSet.has(id)));
+    } else {
+      setSelectedIds((prev) => Array.from(new Set([...prev, ...pageIds])));
+    }
+  };
+
+  const selectAllOnPage = () => {
+    setSelectedIds((prev) => Array.from(new Set([...prev, ...pageIds])));
   };
 
   const toggleSelectOne = (id: string) => {
@@ -421,20 +450,45 @@ export default function PendingPage() {
   };
 
   const handleDelete = async (id: string) => {
-    if (!confirm("Xoá mục hàng chờ xử lý này?")) return;
+    if (!confirm("Đưa mục hàng chờ xử lý này vào Thùng rác?")) return;
     const res = await fetch(`/api/pending/${id}`, { method: "DELETE" });
     if (res.ok) {
-      showToast("Đã xoá mục hàng chờ xử lý");
+      window.dispatchEvent(new Event("fuji-trash-updated"));
+      showToast("Đã đưa mục hàng chờ vào Thùng rác");
       await loadAll();
     }
   };
 
-  const handleExportExcel = () => {
-    const source =
-      activeSelectedIds.length > 0
-        ? filteredItems.filter((i) => activeSelectedIds.includes(i.id))
-        : filteredItems;
+  const handleBulkDelete = async () => {
+    if (activeSelectedIds.length === 0) return;
+    if (
+      !confirm(
+        `Đưa ${activeSelectedIds.length} mục hàng chờ đã chọn vào Thùng rác?`
+      )
+    ) {
+      return;
+    }
+    setBulkBusy(true);
+    try {
+      const results = await Promise.all(
+        activeSelectedIds.map(async (id) => {
+          const res = await fetch(`/api/pending/${id}`, { method: "DELETE" });
+          return res.ok;
+        })
+      );
+      const okCount = results.filter(Boolean).length;
+      window.dispatchEvent(new Event("fuji-trash-updated"));
+      setSelectedIds([]);
+      showToast(`Đã đưa ${okCount}/${activeSelectedIds.length} mục vào Thùng rác`);
+      await loadAll();
+    } catch {
+      showToast("Lỗi khi đưa vào Thùng rác", undefined, { isError: true });
+    } finally {
+      setBulkBusy(false);
+    }
+  };
 
+  const exportPendingToExcel = (source: PendingItem[], filenamePrefix: string) => {
     const rows = source.map((item) => {
       const fullProd = productMap.get(item.productId);
       const supName =
@@ -471,8 +525,22 @@ export default function PendingPage() {
     const ws = XLSX.utils.json_to_sheet(rows);
     const wb = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(wb, ws, "HangChoXuLy");
-    XLSX.writeFile(wb, `freshscan-hang-cho-xu-ly-${new Date().toISOString().slice(0, 10)}.xlsx`);
+    XLSX.writeFile(wb, `${filenamePrefix}-${new Date().toISOString().slice(0, 10)}.xlsx`);
     showToast(`Đã xuất Excel ${source.length} mục hàng chờ`);
+  };
+
+  const handleExportExcel = () => {
+    const source =
+      activeSelectedIds.length > 0
+        ? filteredItems.filter((i) => activeSelectedIds.includes(i.id))
+        : filteredItems;
+    exportPendingToExcel(source, "freshscan-hang-cho-xu-ly");
+  };
+
+  const handleExportSelected = () => {
+    const source = filteredItems.filter((i) => activeSelectedIds.includes(i.id));
+    if (source.length === 0) return;
+    exportPendingToExcel(source, "freshscan-hang-cho-xu-ly-da-chon");
   };
 
   return (
@@ -717,50 +785,49 @@ export default function PendingPage() {
       {loading ? (
         <FujiPageLoader message="Đang tải hàng chờ xử lý..." />
       ) : (
-      <div className="fuji-card overflow-hidden">
-        <div className="overflow-x-auto">
-          <table className="w-full text-sm text-left">
-            <thead className="bg-[#FAF3E8] border-b border-[#E6D5C3] text-xs text-[#6B5344] uppercase font-bold">
+      <FujiTableShell pagination={paginationProps}>
+        <table className="w-full text-sm text-left">
+          <thead className="bg-[#FAF3E8] border-b border-[#E6D5C3] text-xs text-[#6B5344] uppercase font-bold">
+            <tr>
+              <th className="px-3 py-3.5 w-10">
+                <input
+                  type="checkbox"
+                  checked={allPageSelected}
+                  onChange={toggleSelectPage}
+                  aria-label="Chọn tất cả trên trang này"
+                  className="w-4 h-4 accent-[#F58220] cursor-pointer"
+                />
+              </th>
+              <th className="px-3 py-3.5">Ảnh</th>
+              <th className="px-4 py-3.5 sticky left-0 bg-[#FAF3E8] z-10">
+                Mã vạch / Tên SP
+              </th>
+              <th className="px-4 py-3.5">Vị trí 2D</th>
+              <th className="px-4 py-3.5">HSD</th>
+              <th className="px-4 py-3.5">Ngày thu / Báo date</th>
+              <th className="px-4 py-3.5">SL thu</th>
+              <th className="px-4 py-3.5">Nhà cung cấp</th>
+              <th className="px-4 py-3.5">Phương án</th>
+              <th className="px-4 py-3.5">Trạng thái</th>
+              <th className="px-4 py-3.5">Ghi chú</th>
+              {visibleFields.map((f) => (
+                <th key={f.id} className="px-4 py-3.5 text-[#DE6E12]">
+                  {f.label}
+                </th>
+              ))}
+              <th className="px-4 py-3.5">Thu lúc</th>
+              <th className="px-4 py-3.5 text-right">Thao tác</th>
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-[#EFE2D0]">
+            {pagination.paginatedItems.length === 0 ? (
               <tr>
-                <th className="px-3 py-3.5 w-10">
-                  <input
-                    type="checkbox"
-                    checked={allSelected}
-                    onChange={toggleSelectAll}
-                    aria-label="Chọn tất cả"
-                    className="w-4 h-4 accent-[#F58220] cursor-pointer"
-                  />
-                </th>
-                <th className="px-3 py-3.5">Ảnh</th>
-                <th className="px-4 py-3.5 sticky left-0 bg-[#FAF3E8] z-10">
-                  Mã vạch / Tên SP
-                </th>
-                <th className="px-4 py-3.5">Vị trí 2D</th>
-                <th className="px-4 py-3.5">HSD</th>
-                <th className="px-4 py-3.5">Ngày thu / Báo date</th>
-                <th className="px-4 py-3.5">SL thu</th>
-                <th className="px-4 py-3.5">Nhà cung cấp</th>
-                <th className="px-4 py-3.5">Phương án</th>
-                <th className="px-4 py-3.5">Trạng thái</th>
-                <th className="px-4 py-3.5">Ghi chú</th>
-                {visibleFields.map((f) => (
-                  <th key={f.id} className="px-4 py-3.5 text-[#DE6E12]">
-                    {f.label}
-                  </th>
-                ))}
-                <th className="px-4 py-3.5">Thu lúc</th>
-                <th className="px-4 py-3.5 text-right">Thao tác</th>
+                <td colSpan={14 + visibleFields.length} className="px-4 py-12 text-center text-[#6B5344]">
+                  Chưa có hàng chờ xử lý nào phù hợp.
+                </td>
               </tr>
-            </thead>
-            <tbody className="divide-y divide-[#EFE2D0]">
-              {filteredItems.length === 0 ? (
-                <tr>
-                  <td colSpan={13 + visibleFields.length} className="px-4 py-12 text-center text-[#6B5344]">
-                    Chưa có hàng chờ xử lý nào phù hợp.
-                  </td>
-                </tr>
-              ) : (
-                filteredItems.map((item) => {
+            ) : (
+              pagination.paginatedItems.map((item) => {
                   const fullProd = productMap.get(item.productId);
                   const imageData = item.product.imageData ?? fullProd?.imageData ?? null;
                   const zoneIds = normalizeZoneIds(
@@ -952,55 +1019,59 @@ export default function PendingPage() {
                   );
                 })
               )}
-            </tbody>
-          </table>
-        </div>
-      </div>
+          </tbody>
+        </table>
+      </FujiTableShell>
       )}
 
-      {/* Floating Bulk Status Change Bar */}
-      {activeSelectedIds.length > 0 && (
-        <div className="fixed bottom-22 md:bottom-6 left-1/2 -translate-x-1/2 z-40 w-[calc(100%-1.5rem)] max-w-2xl bg-[#2C1D14] border-2 border-[#F58220] text-[#FDF6EC] rounded-2xl shadow-2xl p-3 sm:px-5 flex flex-wrap items-center justify-between gap-2.5">
-          <div className="text-xs sm:text-sm font-bold flex items-center gap-2">
-            <CheckSquare className="w-4 h-4 text-[#F58220]" />
-            <span>
-              Đã chọn <strong className="text-[#F58220]">{activeSelectedIds.length}</strong> mục
-            </span>
-          </div>
+      {/* Floating Bulk Action Bar */}
+      <FujiBulkActionBar
+        selectedCount={activeSelectedIds.length}
+        totalOnPage={pagination.paginatedItems.length}
+        onSelectAllPage={!allPageSelected ? selectAllOnPage : undefined}
+        onClear={() => setSelectedIds([])}
+      >
+        <select
+          value={bulkStatus}
+          onChange={(e) => setBulkStatus(e.target.value)}
+          className="rounded-xl bg-[#3B281C] border border-[#5A3E2D] text-[#FDF6EC] px-3 py-2 text-xs sm:text-sm font-semibold min-h-[40px]"
+        >
+          {statuses.map((st) => (
+            <option key={st.id} value={st.code}>
+              {st.label}
+            </option>
+          ))}
+        </select>
 
-          <div className="flex flex-wrap items-center gap-2">
-            <select
-              value={bulkStatus}
-              onChange={(e) => setBulkStatus(e.target.value)}
-              className="rounded-xl bg-[#3B281C] border border-[#5A3E2D] text-[#FDF6EC] px-3 py-2 text-xs sm:text-sm font-semibold"
-            >
-              {statuses.map((st) => (
-                <option key={st.id} value={st.code}>
-                  Đổi sang: {st.label}
-                </option>
-              ))}
-            </select>
+        <button
+          type="button"
+          disabled={bulkBusy || !bulkStatus}
+          onClick={handleBulkStatusApply}
+          className="fuji-btn-primary text-xs sm:text-sm px-3.5 py-2 min-h-[40px]"
+        >
+          {bulkBusy ? "Đang cập nhật..." : "Đổi trạng thái hàng loạt"}
+        </button>
 
-            <button
-              type="button"
-              disabled={bulkBusy || !bulkStatus}
-              onClick={handleBulkStatusApply}
-              className="fuji-btn-primary text-xs sm:text-sm px-4 py-2 min-h-[40px]"
-            >
-              {bulkBusy ? "Đang cập nhật..." : "Áp dụng hàng loạt"}
-            </button>
+        <button
+          type="button"
+          disabled={bulkBusy}
+          onClick={handleExportSelected}
+          className="fuji-btn-wood text-xs sm:text-sm px-3.5 py-2 min-h-[40px]"
+        >
+          <Download className="w-4 h-4 text-[#5CC438]" />
+          <span>Xuất Excel đã chọn</span>
+        </button>
 
-            <button
-              type="button"
-              onClick={() => setSelectedIds([])}
-              className="p-2 rounded-xl text-[#E6D5C3] hover:bg-white/10"
-              aria-label="Bỏ chọn"
-            >
-              <X className="w-4 h-4" />
-            </button>
-          </div>
-        </div>
-      )}
+        <button
+          type="button"
+          disabled={bulkBusy}
+          onClick={() => void handleBulkDelete()}
+          className="inline-flex items-center gap-1.5 rounded-xl bg-red-600 hover:bg-red-700 text-white font-bold text-xs sm:text-sm px-3.5 py-2 min-h-[40px] shadow-sm disabled:opacity-50"
+        >
+          <Trash2 className="w-4 h-4" />
+          <span>Đưa vào Thùng rác</span>
+        </button>
+      </FujiBulkActionBar>
 
       {showStatusModal && (
         <StatusCrudModal

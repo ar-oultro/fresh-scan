@@ -23,6 +23,8 @@ import {
   CalendarClock,
   Trash2,
   ExternalLink,
+  ImagePlus,
+  Sparkles,
 } from "lucide-react";
 import {
   AppSettingsDto,
@@ -31,6 +33,7 @@ import {
   useSettings,
 } from "@/components/settings/SettingsContext";
 import { FujiOverlayLoader, FujiPageLoader } from "@/components/ui/FujiLoading";
+import { compressToWebp } from "@/lib/image-webp";
 import { DEFAULT_PULL_RULES, type PullRuleItem } from "@/lib/utils";
 
 const BARCODE_FORMAT_OPTIONS: Array<{
@@ -205,11 +208,71 @@ export default function SettingsPage() {
   const [backingUp, setBackingUp] = useState(false);
   const [exportingExcel, setExportingExcel] = useState(false);
   const [restoring, setRestoring] = useState(false);
+  const [uploadingBg, setUploadingBg] = useState(false);
   const [restoreReport, setRestoreReport] = useState<RestoreReport | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const bgFileInputRef = useRef<HTMLInputElement | null>(null);
+
+  const customBgImage = useMemo(() => {
+    const val = form.extra?.customBgImage;
+    return typeof val === "string" && val.trim() ? val.trim() : "";
+  }, [form.extra]);
+
+  const bgFit = useMemo<"cover" | "contain" | "fill" | "repeat">(() => {
+    const val = form.extra?.bgFit;
+    return val === "contain" || val === "fill" || val === "repeat" ? val : "cover";
+  }, [form.extra]);
+
+  const bgPosition = useMemo<"center" | "top" | "bottom">(() => {
+    const val = form.extra?.bgPosition;
+    return val === "top" || val === "bottom" ? val : "center";
+  }, [form.extra]);
+
+  const previewBgUrl = customBgImage || "/images/fujimart-bg.jpg";
+  const previewBgSize =
+    bgFit === "fill" ? "100% 100%" : bgFit === "repeat" ? "auto" : bgFit;
+  const previewBgRepeat = bgFit === "repeat" ? "repeat" : "no-repeat";
+
+  const handleBgImageUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+
+    setUploadingBg(true);
+    try {
+      const webpDataUrl = await compressToWebp(file, 1440, 0.8);
+      setDraft((prev) => ({
+        ...prev,
+        extra: {
+          ...(prev.extra ?? {}),
+          customBgImage: webpDataUrl,
+        },
+      }));
+      showToast("Đã nén ảnh nền WebP — xem trước trực tiếp bên dưới, bấm Lưu để áp dụng toàn trang!");
+    } catch (err) {
+      showToast(
+        err instanceof Error ? err.message : "Không thể xử lý tệp hình ảnh",
+        undefined,
+        { isError: true }
+      );
+    } finally {
+      setUploadingBg(false);
+    }
+  };
+
+  const handleResetDefaultBg = () => {
+    setDraft((prev) => ({
+      ...prev,
+      extra: {
+        ...(prev.extra ?? {}),
+        customBgImage: "",
+      },
+    }));
+    showToast("Đã chuyển về ảnh nền FujiMart mặc định — bấm Lưu để áp dụng");
+  };
 
   const handleOpacityChange = (percent: number) => {
-    const bgOpacity = Math.min(0.5, Math.max(0, percent / 100));
+    const bgOpacity = Math.min(0.8, Math.max(0, percent / 100));
     setDraft((prev) => ({ ...prev, bgOpacity }));
     previewAppearance(bgOpacity, form.bgBlur);
   };
@@ -266,15 +329,18 @@ export default function SettingsPage() {
   const handleResetAppearance = () => {
     setDraft((prev) => ({
       ...prev,
-      bgOpacity: DEFAULT_APP_SETTINGS.bgOpacity,
+      bgOpacity: 0.25,
       bgBlur: DEFAULT_APP_SETTINGS.bgBlur,
       buttonSize: DEFAULT_APP_SETTINGS.buttonSize,
       coldRoomMode: DEFAULT_APP_SETTINGS.coldRoomMode,
+      extra: {
+        ...(prev.extra ?? {}),
+        customBgImage: "",
+        bgFit: "cover",
+        bgPosition: "center",
+      },
     }));
-    previewAppearance(
-      DEFAULT_APP_SETTINGS.bgOpacity,
-      DEFAULT_APP_SETTINGS.bgBlur
-    );
+    previewAppearance(0.25, DEFAULT_APP_SETTINGS.bgBlur);
     showToast("Đã đặt lại thông số giao diện mặc định — bấm Lưu để áp dụng lâu dài");
   };
 
@@ -522,12 +588,188 @@ export default function SettingsPage() {
           </button>
         </div>
 
+        {/* Hình nền website tùy chỉnh */}
+        <div className="p-4 sm:p-5 rounded-2xl border border-[#E6D5C3] bg-[#FAF3E8] space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h3 className="text-sm sm:text-base font-extrabold text-[#2A1A10]">
+                Hình nền website tùy chỉnh
+              </h3>
+              <p className="text-xs text-[#6B5344]">
+                Tải ảnh siêu thị hoặc hình nền tùy ý (tự nén WebP 1440px nhẹ mượt) và chọn cách co giãn khung.
+              </p>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                disabled={uploadingBg}
+                onClick={() => bgFileInputRef.current?.click()}
+                className="fuji-btn-primary text-xs sm:text-sm min-h-[42px] px-3.5 py-2"
+              >
+                {uploadingBg ? (
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                ) : (
+                  <ImagePlus className="w-4 h-4" />
+                )}
+                <span>
+                  {uploadingBg ? "Đang nén ảnh..." : "Chọn / Tải ảnh nền mới"}
+                </span>
+              </button>
+              <input
+                ref={bgFileInputRef}
+                type="file"
+                accept="image/*"
+                className="hidden"
+                onChange={(e) => void handleBgImageUpload(e)}
+              />
+
+              <button
+                type="button"
+                disabled={!customBgImage}
+                onClick={handleResetDefaultBg}
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-[#D9C3AC] bg-white hover:bg-[#F2E5D3] text-xs font-bold text-[#2A1A10] cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed min-h-[42px]"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+                <span>Dùng ảnh FujiMart mặc định</span>
+              </button>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+            {/* Fit & Position options */}
+            <div className="space-y-4">
+              <div className="space-y-2">
+                <div className="text-xs font-extrabold uppercase tracking-wide text-[#5B4333]">
+                  Chế độ co giãn ảnh
+                </div>
+                <div className="grid grid-cols-2 gap-2">
+                  {(
+                    [
+                      { value: "cover", label: "Phủ kín (Cover)" },
+                      { value: "contain", label: "Vừa khung (Contain)" },
+                      { value: "fill", label: "Kéo đầy khung (Fill 100%)" },
+                      { value: "repeat", label: "Lặp gạch (Repeat)" },
+                    ] as const
+                  ).map((opt) => {
+                    const active = bgFit === opt.value;
+                    return (
+                      <button
+                        key={opt.value}
+                        type="button"
+                        onClick={() =>
+                          setDraft((prev) => ({
+                            ...prev,
+                            extra: { ...(prev.extra ?? {}), bgFit: opt.value },
+                          }))
+                        }
+                        className={`px-3 py-2.5 rounded-xl text-xs font-bold border text-left transition-all cursor-pointer flex items-center justify-between gap-2 ${
+                          active
+                            ? "bg-[#F58220] border-[#DE6E12] text-white shadow-sm"
+                            : "bg-white border-[#D9C3AC] text-[#2A1A10] hover:bg-[#FFF2E4]"
+                        }`}
+                      >
+                        <span>{opt.label}</span>
+                        {active && <Check className="w-3.5 h-3.5 shrink-0" />}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div className="space-y-2">
+                <div className="text-xs font-extrabold uppercase tracking-wide text-[#5B4333]">
+                  Vị trí căn ảnh
+                </div>
+                <div className="grid grid-cols-3 gap-2">
+                  {(
+                    [
+                      { value: "center", label: "Giữa (Center)" },
+                      { value: "top", label: "Trên (Top)" },
+                      { value: "bottom", label: "Dưới (Bottom)" },
+                    ] as const
+                  ).map((opt) => {
+                    const active = bgPosition === opt.value;
+                    return (
+                      <button
+                        key={opt.value}
+                        type="button"
+                        onClick={() =>
+                          setDraft((prev) => ({
+                            ...prev,
+                            extra: {
+                              ...(prev.extra ?? {}),
+                              bgPosition: opt.value,
+                            },
+                          }))
+                        }
+                        className={`px-3 py-2.5 rounded-xl text-xs font-bold border text-center transition-all cursor-pointer ${
+                          active
+                            ? "bg-[#4DA32F] border-[#3E8724] text-white shadow-sm"
+                            : "bg-white border-[#D9C3AC] text-[#2A1A10] hover:bg-[#EFF9EB]"
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            </div>
+
+            {/* Live 16:9 Preview Box */}
+            <div className="space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-extrabold uppercase tracking-wide text-[#5B4333] inline-flex items-center gap-1.5">
+                  <Sparkles className="w-3.5 h-3.5 text-[#F58220]" />
+                  <span>Xem trước trực tiếp hình nền (16:9)</span>
+                </span>
+                <span className="text-[11px] font-bold text-[#6B5344]">
+                  {customBgImage ? "Ảnh tùy chỉnh" : "Ảnh FujiMart mặc định"}
+                </span>
+              </div>
+
+              <div className="relative aspect-video w-full rounded-2xl overflow-hidden border-2 border-[#4B3426] bg-[#231710] shadow-inner">
+                <div
+                  className="absolute inset-0 transition-all duration-200"
+                  style={{
+                    backgroundImage: `url("${previewBgUrl}")`,
+                    backgroundSize: previewBgSize,
+                    backgroundPosition: bgPosition,
+                    backgroundRepeat: previewBgRepeat,
+                    opacity: form.bgOpacity,
+                    filter: `blur(${form.bgBlur}px)`,
+                    transform: bgFit === "cover" ? "scale(1.06)" : "none",
+                  }}
+                />
+                <div className="absolute inset-0 bg-gradient-to-b from-[#231710]/55 via-[#2E1F16]/40 to-[#231710]/70" />
+                <div className="relative z-10 h-full flex flex-col justify-between p-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="px-2.5 py-1 rounded-lg bg-[#2C1D14]/90 border border-[#F58220]/60 text-[11px] font-bold text-[#FDF6EC]">
+                      {form.storeName || "FujiMart"}
+                    </span>
+                    <span className="px-2 py-0.5 rounded-full bg-black/55 text-[10px] font-bold text-[#E6D5C3]">
+                      {bgFit.toUpperCase()} • {bgPosition} • {opacityPercent}% • {form.bgBlur}px
+                    </span>
+                  </div>
+                  <div className="rounded-xl bg-[#FFFBF5]/95 border border-[#E6D5C3] px-3 py-2 text-[#2A1A10] shadow-md max-w-[230px]">
+                    <div className="text-[11px] font-black">Thẻ nội dung mẫu</div>
+                    <div className="text-[10px] text-[#6B5344]">
+                      Kiểm tra độ nổi bật chữ trên nền
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+
         <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
           {/* Opacity slider */}
           <div className="fuji-card-soft p-4 space-y-2.5">
             <div className="flex items-center justify-between">
               <span className="text-sm font-bold text-[#2A1A10]">
-                Độ mờ ảnh nền FujiMart
+                Độ hiển thị ảnh nền
               </span>
               <span className="px-2.5 py-0.5 rounded-lg bg-[#2C1D14] text-[#FDF6EC] text-xs font-bold">
                 {opacityPercent}%
@@ -536,7 +778,7 @@ export default function SettingsPage() {
             <input
               type="range"
               min={0}
-              max={50}
+              max={80}
               step={1}
               value={opacityPercent}
               onChange={(e) => handleOpacityChange(Number(e.target.value))}
@@ -544,8 +786,8 @@ export default function SettingsPage() {
             />
             <div className="flex justify-between text-xs text-[#6B5344]">
               <span>0% (Ẩn ảnh)</span>
-              <span>18% (Mặc định)</span>
-              <span>50% (Rõ nhất)</span>
+              <span>25% (Mặc định)</span>
+              <span>80% (Rõ nhất)</span>
             </div>
           </div>
 

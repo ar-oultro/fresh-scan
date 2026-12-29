@@ -41,6 +41,24 @@ table td {
   white-space: nowrap;
 }
 
+/* Thanh cuộn ngang FujiMart rõ ràng, dễ kéo */
+.fuji-scrollbar::-webkit-scrollbar {
+  height: 10px;
+  width: 10px;
+}
+.fuji-scrollbar::-webkit-scrollbar-track {
+  background: #EFE2D0;
+  border-radius: 9999px;
+}
+.fuji-scrollbar::-webkit-scrollbar-thumb {
+  background: linear-gradient(90deg, #F58220, #DE6E12);
+  border-radius: 9999px;
+  border: 2px solid #EFE2D0;
+}
+.fuji-scrollbar::-webkit-scrollbar-thumb:hover {
+  background: #C75D0A;
+}
+
 @layer base {
   input,
   textarea,

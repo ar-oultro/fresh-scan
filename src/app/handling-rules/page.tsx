@@ -2,10 +2,25 @@
 
 import { useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
-import { Columns3, Pencil, Plus, SlidersHorizontal, Trash2 } from "lucide-react";
+import {
+  CheckCircle2,
+  CheckSquare,
+  Columns3,
+  Pencil,
+  Plus,
+  PowerOff,
+  SlidersHorizontal,
+  Square,
+  Trash2,
+} from "lucide-react";
 import { DynamicFieldDisplay } from "@/components/fields/DynamicFieldDisplay";
 import { useSettings } from "@/components/settings/SettingsContext";
+import { FujiBulkActionBar } from "@/components/ui/FujiBulkActionBar";
 import { FujiPageLoader } from "@/components/ui/FujiLoading";
+import {
+  FujiTableShell,
+  useTablePagination,
+} from "@/components/ui/FujiTableShell";
 
 interface HandlingRule {
   id: string;
@@ -47,6 +62,20 @@ export default function HandlingRulesPage() {
   const [form, setForm] = useState(EMPTY_FORM);
   const [showForm, setShowForm] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const [bulkBusy, setBulkBusy] = useState(false);
+
+  const pagination = useTablePagination(items, "handling-rules", 20);
+  const paginationProps = {
+    page: pagination.page,
+    totalPages: pagination.totalPages,
+    pageSize: pagination.pageSize,
+    totalItems: pagination.totalItems,
+    startIndex: pagination.startIndex,
+    endIndex: pagination.endIndex,
+    onPageChange: pagination.setPage,
+    onPageSizeChange: pagination.setPageSize,
+  };
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -56,8 +85,12 @@ export default function HandlingRulesPage() {
         fetch("/api/custom-fields?scope=HANDLING_RULE"),
       ]);
       const [rData, fData] = await Promise.all([rRes.json(), fRes.json()]);
-      if (rRes.ok) setItems(rData.items ?? []);
-      else setError(rData.error);
+      if (rRes.ok) {
+        const nextItems: HandlingRule[] = rData.items ?? [];
+        setItems(nextItems);
+        const validSet = new Set(nextItems.map((r) => r.id));
+        setSelectedIds((prev) => prev.filter((id) => validSet.has(id)));
+      } else setError(rData.error);
       if (fRes.ok) setFields(fData.items ?? []);
     } catch {
       setError("Không thể kết nối máy chủ");
@@ -126,13 +159,108 @@ export default function HandlingRulesPage() {
     if (!confirm("Xoá phương án xử lý này?")) return;
     const res = await fetch(`/api/handling-rules/${id}`, { method: "DELETE" });
     if (res.ok) {
-      showToast("Đã xoá phương án xử lý");
+      window.dispatchEvent(new Event("fuji-trash-updated"));
+      showToast("Đã đưa phương án xử lý vào Thùng rác");
       await load();
     }
   };
 
+  const selectedSet = useMemo(() => new Set(selectedIds), [selectedIds]);
+  const pageIds = useMemo(
+    () => pagination.paginatedItems.map((r) => r.id),
+    [pagination.paginatedItems]
+  );
+  const allOnPageSelected =
+    pageIds.length > 0 && pageIds.every((id) => selectedSet.has(id));
+
+  const toggleSelectOne = (id: string) => {
+    setSelectedIds((prev) =>
+      prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]
+    );
+  };
+
+  const toggleSelectAllPage = () => {
+    if (allOnPageSelected) {
+      const pageSet = new Set(pageIds);
+      setSelectedIds((prev) => prev.filter((id) => !pageSet.has(id)));
+    } else {
+      setSelectedIds((prev) => Array.from(new Set([...prev, ...pageIds])));
+    }
+  };
+
+  const selectAllOnPage = () => {
+    setSelectedIds((prev) => Array.from(new Set([...prev, ...pageIds])));
+  };
+
+  const handleBulkToggleActive = async (isActive: boolean) => {
+    if (selectedIds.length === 0) return;
+    setBulkBusy(true);
+    try {
+      let okCount = 0;
+      for (const id of selectedIds) {
+        const res = await fetch(`/api/handling-rules/${id}`, {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ isActive }),
+        });
+        if (res.ok) okCount += 1;
+      }
+      if (okCount > 0) {
+        showToast(
+          isActive
+            ? `Đã bật áp dụng ${okCount} phương án`
+            : `Đã tắt áp dụng ${okCount} phương án`
+        );
+        await load();
+      } else {
+        showToast("Không thể cập nhật phương án đã chọn", undefined, {
+          isError: true,
+        });
+      }
+    } finally {
+      setBulkBusy(false);
+    }
+  };
+
+  const handleBulkDelete = async () => {
+    if (selectedIds.length === 0) return;
+    if (
+      !confirm(
+        `Đưa ${selectedIds.length} phương án xử lý đã chọn vào Thùng rác?`
+      )
+    ) {
+      return;
+    }
+    setBulkBusy(true);
+    try {
+      let okCount = 0;
+      const deletedSet = new Set<string>();
+      for (const id of selectedIds) {
+        const res = await fetch(`/api/handling-rules/${id}`, {
+          method: "DELETE",
+        });
+        if (res.ok) {
+          okCount += 1;
+          deletedSet.add(id);
+        }
+      }
+      if (okCount > 0) {
+        window.dispatchEvent(new Event("fuji-trash-updated"));
+        setSelectedIds((prev) => prev.filter((id) => !deletedSet.has(id)));
+        showToast(`Đã đưa ${okCount} phương án vào Thùng rác`);
+        await load();
+      } else {
+        showToast("Không thể xóa các phương án đã chọn", undefined, {
+          isError: true,
+        });
+      }
+    } finally {
+      setBulkBusy(false);
+    }
+  };
+
   return (
-    <div className="space-y-5">
+    <div className="space-y-5 pb-24">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="text-2xl font-black text-[#FDF6EC] tracking-tight flex items-center gap-2">
@@ -273,33 +401,70 @@ export default function HandlingRulesPage() {
       {loading ? (
         <FujiPageLoader message="Đang tải phương án xử lý..." />
       ) : (
-      <div className="fuji-card overflow-hidden">
-        <div className="overflow-x-auto">
-          <table className="w-full text-sm text-left">
-            <thead className="bg-[#FAF3E8] border-b border-[#E6D5C3] text-xs text-[#6B5344] uppercase font-bold">
+      <FujiTableShell pagination={paginationProps}>
+        <table className="w-full text-sm text-left">
+          <thead className="bg-[#FAF3E8] border-b border-[#E6D5C3] text-xs text-[#6B5344] uppercase font-bold">
+            <tr>
+              <th className="w-11 px-3 py-3.5">
+                <button
+                  type="button"
+                  onClick={toggleSelectAllPage}
+                  aria-label="Chọn tất cả phương án trên trang"
+                  className="p-1 rounded-lg hover:bg-[#EFE2D0] text-[#2A1A10] cursor-pointer"
+                >
+                  {allOnPageSelected ? (
+                    <CheckSquare className="w-4 h-4 text-[#F58220]" />
+                  ) : (
+                    <Square className="w-4 h-4 text-[#8C7260]" />
+                  )}
+                </button>
+              </th>
+              <th className="px-4 py-3.5">Phương án</th>
+              <th className="px-4 py-3.5">Nhà cung cấp</th>
+              <th className="px-4 py-3.5">Số ngày xử lý trước Ngày thu hàng</th>
+              <th className="px-4 py-3.5">Trạng thái</th>
+              <th className="px-4 py-3.5">Ghi chú</th>
+              {visibleFields.map((f) => (
+                <th key={f.id} className="px-4 py-3.5 text-[#DE6E12]">
+                  {f.label}
+                </th>
+              ))}
+              <th className="px-4 py-3.5 text-right">Thao tác</th>
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-[#EFE2D0]">
+            {pagination.paginatedItems.length === 0 ? (
               <tr>
-                <th className="px-4 py-3.5">Phương án</th>
-                <th className="px-4 py-3.5">Nhà cung cấp</th>
-                <th className="px-4 py-3.5">Số ngày xử lý trước Ngày thu hàng</th>
-                <th className="px-4 py-3.5">Ghi chú</th>
-                {visibleFields.map((f) => (
-                  <th key={f.id} className="px-4 py-3.5 text-[#DE6E12]">
-                    {f.label}
-                  </th>
-                ))}
-                <th className="px-4 py-3.5 text-right">Thao tác</th>
+                <td colSpan={7 + visibleFields.length} className="px-4 py-10 text-center text-[#6B5344]">
+                  Chưa có phương án nào. Hãy bấm <strong>Thêm phương án</strong>.
+                </td>
               </tr>
-            </thead>
-            <tbody className="divide-y divide-[#EFE2D0]">
-              {items.length === 0 ? (
-                <tr>
-                  <td colSpan={5 + visibleFields.length} className="px-4 py-10 text-center text-[#6B5344]">
-                    Chưa có phương án nào. Hãy bấm <strong>Thêm phương án</strong>.
-                  </td>
-                </tr>
-              ) : (
-                items.map((r) => (
-                  <tr key={r.id} className="hover:bg-[#FAF3E8]/70 transition-colors">
+            ) : (
+              pagination.paginatedItems.map((r) => {
+                const checked = selectedSet.has(r.id);
+                return (
+                  <tr
+                    key={r.id}
+                    className={`transition-colors ${
+                      checked
+                        ? "bg-[#FFF8EE]"
+                        : "hover:bg-[#FAF3E8]/70"
+                    } ${r.isActive === false ? "opacity-65" : ""}`}
+                  >
+                    <td className="w-11 px-3 py-3.5">
+                      <button
+                        type="button"
+                        onClick={() => toggleSelectOne(r.id)}
+                        aria-label={`Chọn ${r.name}`}
+                        className="p-1 rounded-lg hover:bg-[#EFE2D0] cursor-pointer"
+                      >
+                        {checked ? (
+                          <CheckSquare className="w-4 h-4 text-[#F58220]" />
+                        ) : (
+                          <Square className="w-4 h-4 text-[#8C7260]" />
+                        )}
+                      </button>
+                    </td>
                     <td className="px-4 py-3.5 font-bold text-[#2A1A10]">
                       <span className="inline-flex items-center gap-2">
                         <span
@@ -315,6 +480,17 @@ export default function HandlingRulesPage() {
                     <td className="px-4 py-3.5">
                       <span className="px-2.5 py-1 rounded-full text-xs font-bold bg-[#FFF0DC] text-[#DE6E12] border border-[#F58220]/30">
                         Trước ngày thu {r.daysBeforeExpiry} ngày
+                      </span>
+                    </td>
+                    <td className="px-4 py-3.5">
+                      <span
+                        className={
+                          r.isActive !== false
+                            ? "px-2.5 py-1 rounded-full text-xs font-bold bg-emerald-100 text-emerald-800 border border-emerald-200"
+                            : "px-2.5 py-1 rounded-full text-xs font-bold bg-stone-200 text-stone-700 border border-stone-300"
+                        }
+                      >
+                        {r.isActive !== false ? "Đang áp dụng" : "Tạm tắt"}
                       </span>
                     </td>
                     <td className="px-4 py-3.5 text-[#6B5344]">{r.description || "—"}</td>
@@ -348,13 +524,50 @@ export default function HandlingRulesPage() {
                       </div>
                     </td>
                   </tr>
-                ))
-              )}
-            </tbody>
-          </table>
-        </div>
-      </div>
+                );
+              })
+            )}
+          </tbody>
+        </table>
+      </FujiTableShell>
       )}
+
+      <FujiBulkActionBar
+        selectedCount={selectedIds.length}
+        totalOnPage={pagination.paginatedItems.length}
+        onSelectAllPage={selectAllOnPage}
+        onClear={() => setSelectedIds([])}
+      >
+        <button
+          type="button"
+          disabled={bulkBusy}
+          onClick={() => void handleBulkToggleActive(true)}
+          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#4DA32F] hover:bg-[#3E8724] text-white text-xs font-bold cursor-pointer disabled:opacity-50"
+        >
+          <CheckCircle2 className="w-3.5 h-3.5" />
+          <span>Bật áp dụng</span>
+        </button>
+
+        <button
+          type="button"
+          disabled={bulkBusy}
+          onClick={() => void handleBulkToggleActive(false)}
+          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-amber-600 hover:bg-amber-500 text-white text-xs font-bold cursor-pointer disabled:opacity-50"
+        >
+          <PowerOff className="w-3.5 h-3.5" />
+          <span>Tắt áp dụng</span>
+        </button>
+
+        <button
+          type="button"
+          disabled={bulkBusy}
+          onClick={() => void handleBulkDelete()}
+          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-red-600 hover:bg-red-500 text-white text-xs font-bold cursor-pointer disabled:opacity-50"
+        >
+          <Trash2 className="w-3.5 h-3.5" />
+          <span>Đưa vào Thùng rác</span>
+        </button>
+      </FujiBulkActionBar>
     </div>
   );
 }

@@ -3,6 +3,8 @@
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
+  CalendarClock,
+  CheckSquare,
   Columns3,
   Download,
   FileSpreadsheet,
@@ -10,6 +12,7 @@ import {
   Phone,
   Plus,
   Search,
+  Square,
   Trash2,
   Truck,
   X,
@@ -26,7 +29,13 @@ import {
 } from "@/components/import/SmartPasteModal";
 import type { CustomFieldDto } from "@/components/scan/types";
 import { useUndoToast } from "@/components/settings/SettingsContext";
+import { FujiBulkActionBar } from "@/components/ui/FujiBulkActionBar";
 import { FujiPageLoader } from "@/components/ui/FujiLoading";
+import {
+  FujiPaginationBar,
+  FujiTableShell,
+  useTablePagination,
+} from "@/components/ui/FujiTableShell";
 import { PULL_PRESET_OPTIONS } from "@/lib/utils";
 
 interface Supplier {
@@ -78,6 +87,22 @@ export default function SuppliersPage() {
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const [bulkBusy, setBulkBusy] = useState(false);
+  const [showPullPanel, setShowPullPanel] = useState(false);
+
+  const pagination = useTablePagination(items, "suppliers", 20);
+  const paginationProps = {
+    page: pagination.page,
+    totalPages: pagination.totalPages,
+    pageSize: pagination.pageSize,
+    totalItems: pagination.totalItems,
+    startIndex: pagination.startIndex,
+    endIndex: pagination.endIndex,
+    onPageChange: pagination.setPage,
+    onPageSizeChange: pagination.setPageSize,
+  };
+
   const load = useCallback(async (q = query) => {
     setLoading(true);
     try {
@@ -87,7 +112,12 @@ export default function SuppliersPage() {
         fetch("/api/custom-fields?scope=SUPPLIER", { cache: "no-store" }),
       ]);
       const [sData, fData] = await Promise.all([sRes.json(), fRes.json()]);
-      if (sRes.ok) setItems(sData.items ?? []);
+      if (sRes.ok) {
+        const nextItems: Supplier[] = sData.items ?? [];
+        setItems(nextItems);
+        const validSet = new Set(nextItems.map((s) => s.id));
+        setSelectedIds((prev) => prev.filter((id) => validSet.has(id)));
+      }
       if (fRes.ok) setFields(fData.items ?? []);
     } finally {
       setLoading(false);
@@ -201,15 +231,107 @@ export default function SuppliersPage() {
     }
     const res = await fetch(`/api/suppliers/${s.id}`, { method: "DELETE" });
     if (res.ok) {
-      showToast(`Đã xoá NCC ${s.name}`);
+      window.dispatchEvent(new Event("fuji-trash-updated"));
+      showToast(`Đã đưa NCC ${s.name} vào Thùng rác`);
       await load();
     } else {
       showToast("Không thể xoá NCC", undefined, { isError: true });
     }
   };
 
-  const handleExportExcel = () => {
-    const rows = items.map((s) => {
+  const selectedSet = useMemo(() => new Set(selectedIds), [selectedIds]);
+  const pageIds = useMemo(
+    () => pagination.paginatedItems.map((s) => s.id),
+    [pagination.paginatedItems]
+  );
+  const allOnPageSelected =
+    pageIds.length > 0 && pageIds.every((id) => selectedSet.has(id));
+
+  const toggleSelectOne = (id: string) => {
+    setSelectedIds((prev) =>
+      prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]
+    );
+  };
+
+  const toggleSelectAllPage = () => {
+    if (allOnPageSelected) {
+      const pageSet = new Set(pageIds);
+      setSelectedIds((prev) => prev.filter((id) => !pageSet.has(id)));
+    } else {
+      setSelectedIds((prev) => Array.from(new Set([...prev, ...pageIds])));
+    }
+  };
+
+  const selectAllOnPage = () => {
+    setSelectedIds((prev) => Array.from(new Set([...prev, ...pageIds])));
+  };
+
+  const runBulkPatch = async (
+    patch: Record<string, unknown>,
+    successMsg: (count: number) => string
+  ) => {
+    if (selectedIds.length === 0) return;
+    setBulkBusy(true);
+    try {
+      let okCount = 0;
+      for (const id of selectedIds) {
+        const res = await fetch(`/api/suppliers/${id}`, {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(patch),
+        });
+        if (res.ok) okCount += 1;
+      }
+      if (okCount > 0) {
+        showToast(successMsg(okCount));
+        await load();
+      } else {
+        showToast("Không thể cập nhật các NCC đã chọn", undefined, {
+          isError: true,
+        });
+      }
+    } finally {
+      setBulkBusy(false);
+    }
+  };
+
+  const handleBulkDelete = async () => {
+    if (selectedIds.length === 0) return;
+    if (
+      !confirm(
+        `Đưa ${selectedIds.length} nhà cung cấp đã chọn vào Thùng rác?`
+      )
+    ) {
+      return;
+    }
+    setBulkBusy(true);
+    try {
+      let okCount = 0;
+      const deletedSet = new Set<string>();
+      for (const id of selectedIds) {
+        const res = await fetch(`/api/suppliers/${id}`, { method: "DELETE" });
+        if (res.ok) {
+          okCount += 1;
+          deletedSet.add(id);
+        }
+      }
+      if (okCount > 0) {
+        window.dispatchEvent(new Event("fuji-trash-updated"));
+        setSelectedIds((prev) => prev.filter((id) => !deletedSet.has(id)));
+        showToast(`Đã đưa ${okCount} NCC vào Thùng rác`);
+        await load();
+      } else {
+        showToast("Không thể xóa các NCC đã chọn", undefined, {
+          isError: true,
+        });
+      }
+    } finally {
+      setBulkBusy(false);
+    }
+  };
+
+  const exportSuppliersToExcel = (targetRows: Supplier[], suffix: string) => {
+    const rows = targetRows.map((s) => {
       const base: Record<string, unknown> = {
         "Mã NCC": s.code ?? "",
         "Tên NCC": s.name,
@@ -232,12 +354,23 @@ export default function SuppliersPage() {
     XLSX.utils.book_append_sheet(wb, ws, "NhaCungCap");
     XLSX.writeFile(
       wb,
-      `fujimart-nha-cung-cap-${new Date().toISOString().slice(0, 10)}.xlsx`
+      `fujimart-nha-cung-cap-${suffix}-${new Date().toISOString().slice(0, 10)}.xlsx`
     );
   };
 
+  const handleExportExcel = () => {
+    exportSuppliersToExcel(items, "tat-ca");
+  };
+
+  const handleBulkExportExcel = () => {
+    const selectedRows = items.filter((s) => selectedSet.has(s.id));
+    if (selectedRows.length === 0) return;
+    exportSuppliersToExcel(selectedRows, `da-chon-${selectedRows.length}`);
+    showToast(`Đã xuất Excel ${selectedRows.length} NCC đã chọn`);
+  };
+
   return (
-    <div className="space-y-5">
+    <div className="space-y-5 pb-24">
       {/* Header */}
       <div className="fuji-card p-4 sm:p-5 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
         <div className="flex items-start gap-3">
@@ -512,244 +645,412 @@ export default function SuppliersPage() {
         <FujiPageLoader message="Đang tải danh sách nhà cung cấp..." />
       ) : (
       <>
-      <div className="hidden md:block fuji-card overflow-x-auto">
-        <table className="w-full text-sm text-left">
-          <thead className="bg-[#FAF3E8] border-b border-[#E6D5C3] text-xs text-[#6B5344] uppercase font-bold">
-            <tr>
-              <th className="px-4 py-3 sticky left-0 bg-[#FAF3E8] z-10">
-                Mã NCC
-              </th>
-              <th className="px-4 py-3">Tên Nhà cung cấp</th>
-              <th className="px-4 py-3">Hỗ trợ đổi trả</th>
-              <th className="px-4 py-3">Thu trước HSD</th>
-              <th className="px-4 py-3">Báo date trước ngày thu</th>
-              <th className="px-4 py-3">Số SP</th>
-              <th className="px-4 py-3">SĐT</th>
-              <th className="px-4 py-3">Ghi chú</th>
-              {visibleExtraTableFields.map((f) => (
-                <th key={f.id} className="px-4 py-3 text-[#B45309]">
-                  {f.label}
-                </th>
-              ))}
-              <th className="px-4 py-3 text-right">Thao tác</th>
-            </tr>
-          </thead>
-          <tbody className="divide-y divide-[#F0E4D6]">
-            {items.length === 0 ? (
+      <div className="hidden md:block">
+        <FujiTableShell pagination={paginationProps}>
+          <table className="w-full text-sm text-left">
+            <thead className="bg-[#FAF3E8] border-b border-[#E6D5C3] text-xs text-[#6B5344] uppercase font-bold">
               <tr>
-                <td
-                  colSpan={9 + visibleExtraTableFields.length}
-                  className="px-4 py-10 text-center text-[#6B5344]"
-                >
-                  Chưa có nhà cung cấp nào. Bấm{" "}
-                  <strong>Dán / Nhập Excel</strong> hoặc{" "}
-                  <strong>+ Thêm NCC</strong> để bắt đầu.
-                </td>
+                <th className="w-11 px-3 py-3 sticky left-0 bg-[#FAF3E8] z-10">
+                  <button
+                    type="button"
+                    onClick={toggleSelectAllPage}
+                    aria-label="Chọn tất cả NCC trên trang"
+                    className="p-1 rounded-lg hover:bg-[#EFE2D0] text-[#2A1A10] cursor-pointer"
+                  >
+                    {allOnPageSelected ? (
+                      <CheckSquare className="w-4 h-4 text-[#F58220]" />
+                    ) : (
+                      <Square className="w-4 h-4 text-[#8C7260]" />
+                    )}
+                  </button>
+                </th>
+                <th className="px-4 py-3 sticky left-11 bg-[#FAF3E8] z-10">
+                  Mã NCC
+                </th>
+                <th className="px-4 py-3">Tên Nhà cung cấp</th>
+                <th className="px-4 py-3">Hỗ trợ đổi trả</th>
+                <th className="px-4 py-3">Thu trước HSD</th>
+                <th className="px-4 py-3">Báo date trước ngày thu</th>
+                <th className="px-4 py-3">Số SP</th>
+                <th className="px-4 py-3">SĐT</th>
+                <th className="px-4 py-3">Ghi chú</th>
+                {visibleExtraTableFields.map((f) => (
+                  <th key={f.id} className="px-4 py-3 text-[#B45309]">
+                    {f.label}
+                  </th>
+                ))}
+                <th className="px-4 py-3 text-right">Thao tác</th>
               </tr>
-            ) : (
-              items.map((s) => (
-                <tr key={s.id} className="hover:bg-[#FAF3E8]/60">
-                  <td className="px-4 py-3 sticky left-0 bg-[#FFFBF5] z-10">
-                    {s.code ? (
-                      <span className="inline-block font-mono text-sm font-black px-2.5 py-1 rounded-lg bg-[#2C1D14] text-[#FDF6EC]">
-                        {s.code}
-                      </span>
-                    ) : (
-                      <span className="text-xs italic text-[#6B5344]/60">
-                        Chưa có mã
-                      </span>
-                    )}
-                  </td>
-                  <td className="px-4 py-3 font-bold text-[#2A1A10] whitespace-normal min-w-[220px]">
-                    {s.name}
-                  </td>
-                  <td className="px-4 py-3">
-                    <span
-                      className={
-                        s.supportsReturn
-                          ? "px-2.5 py-1 rounded-full text-xs font-bold bg-emerald-100 text-emerald-800 border border-emerald-200"
-                          : "px-2.5 py-1 rounded-full text-xs font-bold bg-red-100 text-red-700 border border-red-200"
-                      }
-                    >
-                      {s.supportsReturn ? "Có hỗ trợ" : "Không hỗ trợ"}
-                    </span>
-                  </td>
-                  <td className="px-4 py-3 font-bold text-red-700">
-                    -{s.pullDaysBefore ?? 1} ngày
-                  </td>
-                  <td className="px-4 py-3 font-bold text-[#B45309]">
-                    Trước {s.alertDaysBefore} ngày
-                  </td>
-                  <td className="px-4 py-3 font-semibold text-[#6B5344]">
-                    {s._count?.products ?? 0} SP
-                  </td>
-                  <td className="px-4 py-3">
-                    {s.phone ? (
-                      <a
-                        href={`tel:${s.phone}`}
-                        className="inline-flex items-center gap-1 font-semibold text-[#2A1A10] hover:text-[#F58220]"
-                      >
-                        <Phone className="w-3.5 h-3.5 text-[#4DA32F]" />
-                        <span>{s.phone}</span>
-                      </a>
-                    ) : (
-                      <span className="text-[#6B5344]/60">—</span>
-                    )}
-                  </td>
-                  <td className="px-4 py-3 whitespace-normal max-w-xs">
-                    <DynamicFieldDisplay
-                      field={{ fieldType: "RICH_TEXT", label: "Ghi chú" }}
-                      value={s.note}
-                      compact
-                    />
-                  </td>
-                  {visibleExtraTableFields.map((f) => (
-                    <td key={f.id} className="px-4 py-3">
-                      <DynamicFieldDisplay
-                        field={f}
-                        value={s.customData?.[f.key]}
-                        compact
-                      />
-                    </td>
-                  ))}
-                  <td className="px-4 py-3 text-right">
-                    <button
-                      type="button"
-                      onClick={() => handleEdit(s)}
-                      className="p-2 rounded-xl text-[#6B5344] hover:text-[#F58220] hover:bg-[#FAF3E8]"
-                      title="Sửa NCC"
-                    >
-                      <Pencil className="w-4 h-4" />
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => void handleDelete(s)}
-                      className="p-2 rounded-xl text-[#6B5344] hover:text-red-600 hover:bg-red-50 ml-1"
-                      title="Xoá NCC"
-                    >
-                      <Trash2 className="w-4 h-4" />
-                    </button>
+            </thead>
+            <tbody className="divide-y divide-[#F0E4D6]">
+              {pagination.paginatedItems.length === 0 ? (
+                <tr>
+                  <td
+                    colSpan={10 + visibleExtraTableFields.length}
+                    className="px-4 py-10 text-center text-[#6B5344]"
+                  >
+                    Chưa có nhà cung cấp nào. Bấm{" "}
+                    <strong>Dán / Nhập Excel</strong> hoặc{" "}
+                    <strong>+ Thêm NCC</strong> để bắt đầu.
                   </td>
                 </tr>
-              ))
-            )}
-          </tbody>
-        </table>
+              ) : (
+                pagination.paginatedItems.map((s) => {
+                  const checked = selectedSet.has(s.id);
+                  const stickyBg = checked ? "bg-[#FFF8EE]" : "bg-[#FFFBF5]";
+                  return (
+                    <tr
+                      key={s.id}
+                      className={
+                        checked
+                          ? "bg-[#FFF8EE]"
+                          : "hover:bg-[#FAF3E8]/60"
+                      }
+                    >
+                      <td className={`w-11 px-3 py-3 sticky left-0 z-10 ${stickyBg}`}>
+                        <button
+                          type="button"
+                          onClick={() => toggleSelectOne(s.id)}
+                          aria-label={`Chọn ${s.name}`}
+                          className="p-1 rounded-lg hover:bg-[#EFE2D0] cursor-pointer"
+                        >
+                          {checked ? (
+                            <CheckSquare className="w-4 h-4 text-[#F58220]" />
+                          ) : (
+                            <Square className="w-4 h-4 text-[#8C7260]" />
+                          )}
+                        </button>
+                      </td>
+                      <td className={`px-4 py-3 sticky left-11 z-10 ${stickyBg}`}>
+                        {s.code ? (
+                          <span className="inline-block font-mono text-sm font-black px-2.5 py-1 rounded-lg bg-[#2C1D14] text-[#FDF6EC]">
+                            {s.code}
+                          </span>
+                        ) : (
+                          <span className="text-xs italic text-[#6B5344]/60">
+                            Chưa có mã
+                          </span>
+                        )}
+                      </td>
+                      <td className="px-4 py-3 font-bold text-[#2A1A10] whitespace-normal min-w-[220px]">
+                        {s.name}
+                      </td>
+                      <td className="px-4 py-3">
+                        <span
+                          className={
+                            s.supportsReturn
+                              ? "px-2.5 py-1 rounded-full text-xs font-bold bg-emerald-100 text-emerald-800 border border-emerald-200"
+                              : "px-2.5 py-1 rounded-full text-xs font-bold bg-red-100 text-red-700 border border-red-200"
+                          }
+                        >
+                          {s.supportsReturn ? "Có hỗ trợ" : "Không hỗ trợ"}
+                        </span>
+                      </td>
+                      <td className="px-4 py-3 font-bold text-red-700">
+                        -{s.pullDaysBefore ?? 1} ngày
+                      </td>
+                      <td className="px-4 py-3 font-bold text-[#B45309]">
+                        Trước {s.alertDaysBefore} ngày
+                      </td>
+                      <td className="px-4 py-3 font-semibold text-[#6B5344]">
+                        {s._count?.products ?? 0} SP
+                      </td>
+                      <td className="px-4 py-3">
+                        {s.phone ? (
+                          <a
+                            href={`tel:${s.phone}`}
+                            className="inline-flex items-center gap-1 font-semibold text-[#2A1A10] hover:text-[#F58220]"
+                          >
+                            <Phone className="w-3.5 h-3.5 text-[#4DA32F]" />
+                            <span>{s.phone}</span>
+                          </a>
+                        ) : (
+                          <span className="text-[#6B5344]/60">—</span>
+                        )}
+                      </td>
+                      <td className="px-4 py-3 whitespace-normal max-w-xs">
+                        <DynamicFieldDisplay
+                          field={{ fieldType: "RICH_TEXT", label: "Ghi chú" }}
+                          value={s.note}
+                          compact
+                        />
+                      </td>
+                      {visibleExtraTableFields.map((f) => (
+                        <td key={f.id} className="px-4 py-3">
+                          <DynamicFieldDisplay
+                            field={f}
+                            value={s.customData?.[f.key]}
+                            compact
+                          />
+                        </td>
+                      ))}
+                      <td className="px-4 py-3 text-right">
+                        <button
+                          type="button"
+                          onClick={() => handleEdit(s)}
+                          className="p-2 rounded-xl text-[#6B5344] hover:text-[#F58220] hover:bg-[#FAF3E8]"
+                          title="Sửa NCC"
+                        >
+                          <Pencil className="w-4 h-4" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void handleDelete(s)}
+                          className="p-2 rounded-xl text-[#6B5344] hover:text-red-600 hover:bg-red-50 ml-1"
+                          title="Xoá NCC"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                      </td>
+                    </tr>
+                  );
+                })
+              )}
+            </tbody>
+          </table>
+        </FujiTableShell>
       </div>
 
       {/* Mobile Touch Cards */}
       <div className="md:hidden space-y-3">
-        {items.length === 0 ? (
+        {items.length > 0 && (
+          <div className="fuji-card overflow-hidden">
+            <FujiPaginationBar {...paginationProps} compact />
+          </div>
+        )}
+        {pagination.paginatedItems.length === 0 ? (
           <div className="fuji-card p-6 text-center text-sm text-[#6B5344]">
             Chưa có nhà cung cấp nào. Bấm <strong>Dán / Nhập Excel</strong> hoặc{" "}
             <strong>+ Thêm NCC</strong>.
           </div>
         ) : (
-          items.map((s) => (
-            <div key={s.id} className="fuji-card p-4 space-y-3">
-              <div className="flex items-start justify-between gap-2">
-                <div className="min-w-0">
-                  {s.code ? (
-                    <span className="inline-block font-mono text-sm font-black px-2.5 py-0.5 rounded-lg bg-[#2C1D14] text-[#FDF6EC] mb-1">
-                      {s.code}
-                    </span>
-                  ) : (
-                    <span className="inline-block text-xs italic text-[#6B5344]/70 mb-1">
-                      Chưa có mã NCC
-                    </span>
-                  )}
-                  <h3 className="text-base font-extrabold text-[#2A1A10] leading-snug">
-                    {s.name}
-                  </h3>
-                </div>
-                <span
-                  className={
-                    s.supportsReturn
-                      ? "shrink-0 px-2.5 py-1 rounded-full text-xs font-bold bg-emerald-100 text-emerald-800"
-                      : "shrink-0 px-2.5 py-1 rounded-full text-xs font-bold bg-red-100 text-red-700"
-                  }
-                >
-                  {s.supportsReturn ? "Có đổi trả" : "Không HT"}
-                </span>
-              </div>
-
-              <div className="flex flex-wrap gap-2 text-xs font-bold">
-                <span className="px-2.5 py-1 rounded-full bg-red-50 border border-red-200 text-red-700">
-                  Thu trước HSD {s.pullDaysBefore ?? 1} ngày
-                </span>
-                <span className="px-2.5 py-1 rounded-full bg-amber-100 text-amber-800">
-                  Báo trước ngày thu {s.alertDaysBefore} ngày
-                </span>
-                <span className="px-2.5 py-1 rounded-full bg-[#FAF3E8] border border-[#E6D5C3] text-[#2A1A10]">
-                  {s._count?.products ?? 0} sản phẩm
-                </span>
-                {s.phone && (
-                  <a
-                    href={`tel:${s.phone}`}
-                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-800"
-                  >
-                    <Phone className="w-3 h-3" />
-                    <span>{s.phone}</span>
-                  </a>
-                )}
-              </div>
-
-              {s.note && (
-                <div className="p-2.5 rounded-xl bg-[#FAF3E8] border border-[#E6D5C3] text-xs">
-                  <DynamicFieldDisplay
-                    field={{ fieldType: "RICH_TEXT", label: "Ghi chú" }}
-                    value={s.note}
-                    compact
-                  />
-                </div>
-              )}
-
-              {visibleExtraTableFields.length > 0 && (
-                <div className="grid grid-cols-1 gap-1.5 pt-2 border-t border-[#F0E4D6] text-xs">
-                  {visibleExtraTableFields.map((f) => (
-                    <div
-                      key={f.id}
-                      className="flex items-start justify-between gap-2"
+          pagination.paginatedItems.map((s) => {
+            const checked = selectedSet.has(s.id);
+            return (
+              <div
+                key={s.id}
+                className={`fuji-card p-4 space-y-3 ${
+                  checked ? "ring-2 ring-[#F58220] bg-[#FFF8EE]" : ""
+                }`}
+              >
+                <div className="flex items-start justify-between gap-2">
+                  <div className="flex items-start gap-2.5 min-w-0">
+                    <button
+                      type="button"
+                      onClick={() => toggleSelectOne(s.id)}
+                      aria-label={`Chọn ${s.name}`}
+                      className="mt-0.5 p-1 rounded-lg hover:bg-[#FAF3E8] shrink-0 cursor-pointer"
                     >
-                      <span className="font-bold text-[#6B5344]">
-                        {f.label}:
-                      </span>
-                      <div className="text-right">
-                        <DynamicFieldDisplay
-                          field={f}
-                          value={s.customData?.[f.key]}
-                          compact
-                        />
-                      </div>
+                      {checked ? (
+                        <CheckSquare className="w-5 h-5 text-[#F58220]" />
+                      ) : (
+                        <Square className="w-5 h-5 text-[#8C7260]" />
+                      )}
+                    </button>
+                    <div className="min-w-0">
+                      {s.code ? (
+                        <span className="inline-block font-mono text-sm font-black px-2.5 py-0.5 rounded-lg bg-[#2C1D14] text-[#FDF6EC] mb-1">
+                          {s.code}
+                        </span>
+                      ) : (
+                        <span className="inline-block text-xs italic text-[#6B5344]/70 mb-1">
+                          Chưa có mã NCC
+                        </span>
+                      )}
+                      <h3 className="text-base font-extrabold text-[#2A1A10] leading-snug">
+                        {s.name}
+                      </h3>
                     </div>
-                  ))}
+                  </div>
+                  <span
+                    className={
+                      s.supportsReturn
+                        ? "shrink-0 px-2.5 py-1 rounded-full text-xs font-bold bg-emerald-100 text-emerald-800"
+                        : "shrink-0 px-2.5 py-1 rounded-full text-xs font-bold bg-red-100 text-red-700"
+                    }
+                  >
+                    {s.supportsReturn ? "Có đổi trả" : "Không HT"}
+                  </span>
                 </div>
-              )}
 
-              <div className="grid grid-cols-2 gap-2 pt-1">
-                <button
-                  type="button"
-                  onClick={() => handleEdit(s)}
-                  className="fuji-btn-wood min-h-[44px] text-xs"
-                >
-                  <Pencil className="w-4 h-4 text-[#F58220]" />
-                  <span>Sửa NCC</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => void handleDelete(s)}
-                  className="min-h-[44px] inline-flex items-center justify-center gap-1.5 rounded-2xl border border-red-200 bg-red-50 text-red-700 font-bold text-xs"
-                >
-                  <Trash2 className="w-4 h-4" />
-                  <span>Xoá NCC</span>
-                </button>
+                <div className="flex flex-wrap gap-2 text-xs font-bold">
+                  <span className="px-2.5 py-1 rounded-full bg-red-50 border border-red-200 text-red-700">
+                    Thu trước HSD {s.pullDaysBefore ?? 1} ngày
+                  </span>
+                  <span className="px-2.5 py-1 rounded-full bg-amber-100 text-amber-800">
+                    Báo trước ngày thu {s.alertDaysBefore} ngày
+                  </span>
+                  <span className="px-2.5 py-1 rounded-full bg-[#FAF3E8] border border-[#E6D5C3] text-[#2A1A10]">
+                    {s._count?.products ?? 0} sản phẩm
+                  </span>
+                  {s.phone && (
+                    <a
+                      href={`tel:${s.phone}`}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-800"
+                    >
+                      <Phone className="w-3 h-3" />
+                      <span>{s.phone}</span>
+                    </a>
+                  )}
+                </div>
+
+                {s.note && (
+                  <div className="p-2.5 rounded-xl bg-[#FAF3E8] border border-[#E6D5C3] text-xs">
+                    <DynamicFieldDisplay
+                      field={{ fieldType: "RICH_TEXT", label: "Ghi chú" }}
+                      value={s.note}
+                      compact
+                    />
+                  </div>
+                )}
+
+                {visibleExtraTableFields.length > 0 && (
+                  <div className="grid grid-cols-1 gap-1.5 pt-2 border-t border-[#F0E4D6] text-xs">
+                    {visibleExtraTableFields.map((f) => (
+                      <div
+                        key={f.id}
+                        className="flex items-start justify-between gap-2"
+                      >
+                        <span className="font-bold text-[#6B5344]">
+                          {f.label}:
+                        </span>
+                        <div className="text-right">
+                          <DynamicFieldDisplay
+                            field={f}
+                            value={s.customData?.[f.key]}
+                            compact
+                          />
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                <div className="grid grid-cols-2 gap-2 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => handleEdit(s)}
+                    className="fuji-btn-wood min-h-[44px] text-xs"
+                  >
+                    <Pencil className="w-4 h-4 text-[#F58220]" />
+                    <span>Sửa NCC</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void handleDelete(s)}
+                    className="min-h-[44px] inline-flex items-center justify-center gap-1.5 rounded-2xl border border-red-200 bg-red-50 text-red-700 font-bold text-xs"
+                  >
+                    <Trash2 className="w-4 h-4" />
+                    <span>Xoá NCC</span>
+                  </button>
+                </div>
               </div>
-            </div>
-          ))
+            );
+          })
+        )}
+        {items.length > 0 && (
+          <div className="fuji-card overflow-hidden">
+            <FujiPaginationBar {...paginationProps} />
+          </div>
         )}
       </div>
       </>
       )}
+
+      <FujiBulkActionBar
+        selectedCount={selectedIds.length}
+        totalOnPage={pagination.paginatedItems.length}
+        onSelectAllPage={selectAllOnPage}
+        onClear={() => {
+          setSelectedIds([]);
+          setShowPullPanel(false);
+        }}
+      >
+        <button
+          type="button"
+          disabled={bulkBusy}
+          onClick={() =>
+            void runBulkPatch(
+              { supportsReturn: true },
+              (n) => `Đã bật Hỗ trợ đổi trả cho ${n} NCC`
+            )
+          }
+          className="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold cursor-pointer disabled:opacity-50"
+        >
+          Đổi trả: Có
+        </button>
+
+        <button
+          type="button"
+          disabled={bulkBusy}
+          onClick={() =>
+            void runBulkPatch(
+              { supportsReturn: false },
+              (n) => `Đã tắt Hỗ trợ đổi trả cho ${n} NCC`
+            )
+          }
+          className="px-3 py-1.5 rounded-xl bg-amber-600 hover:bg-amber-500 text-white text-xs font-bold cursor-pointer disabled:opacity-50"
+        >
+          Đổi trả: Không
+        </button>
+
+        <div className="relative">
+          <button
+            type="button"
+            disabled={bulkBusy}
+            onClick={() => setShowPullPanel((v) => !v)}
+            className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-[#4B3426] hover:bg-[#5E4231] border border-[#F58220]/60 text-[#FDF6EC] text-xs font-bold cursor-pointer disabled:opacity-50"
+          >
+            <CalendarClock className="w-3.5 h-3.5 text-[#F58220]" />
+            <span>Đặt ngày thu</span>
+          </button>
+
+          {showPullPanel && (
+            <div className="absolute bottom-full mb-2 right-0 bg-[#2C1D14] border-2 border-[#F58220] rounded-xl p-2 shadow-2xl flex items-center gap-1.5 whitespace-nowrap">
+              <span className="text-[11px] font-bold text-[#E6D5C3] px-1">
+                Thu trước HSD:
+              </span>
+              {[1, 2, 3].map((days) => (
+                <button
+                  key={days}
+                  type="button"
+                  disabled={bulkBusy}
+                  onClick={() => {
+                    setShowPullPanel(false);
+                    void runBulkPatch(
+                      { pullDaysBefore: days },
+                      (n) => `Đã đặt Thu trước HSD -${days}d cho ${n} NCC`
+                    );
+                  }}
+                  className="px-2.5 py-1 rounded-lg bg-[#F58220] hover:bg-[#DE6E12] text-white text-xs font-extrabold cursor-pointer"
+                >
+                  -{days}d
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+
+        <button
+          type="button"
+          disabled={bulkBusy}
+          onClick={handleBulkExportExcel}
+          className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-[#4DA32F] hover:bg-[#3E8724] text-white text-xs font-bold cursor-pointer disabled:opacity-50"
+        >
+          <Download className="w-3.5 h-3.5" />
+          <span>Xuất Excel</span>
+        </button>
+
+        <button
+          type="button"
+          disabled={bulkBusy}
+          onClick={() => void handleBulkDelete()}
+          className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-red-600 hover:bg-red-500 text-white text-xs font-bold cursor-pointer disabled:opacity-50"
+        >
+          <Trash2 className="w-3.5 h-3.5" />
+          <span>Đưa vào Thùng rác</span>
+        </button>
+      </FujiBulkActionBar>
 
       {showPasteModal && (
         <SmartPasteModal
