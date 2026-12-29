@@ -13,6 +13,7 @@ import {
   Truck,
   Map as MapIcon,
   Wrench,
+  Trash2,
   Settings,
   Menu,
   X,
@@ -40,6 +41,7 @@ const DESKTOP_NAV_ITEMS: NavItem[] = [
   { href: "/suppliers", label: "Nhà cung cấp", shortLabel: "NCC", icon: Truck },
   { href: "/map", label: "Sơ đồ siêu thị 2D", shortLabel: "Sơ đồ 2D", icon: MapIcon },
   { href: "/admin", label: "Quản trị CRUD & Cột", shortLabel: "Quản trị Cột", icon: Wrench },
+  { href: "/trash", label: "Thùng rác", shortLabel: "Thùng rác", icon: Trash2 },
   { href: "/settings", label: "Cài đặt hệ thống", shortLabel: "Cài đặt", icon: Settings },
 ];
 
@@ -56,6 +58,7 @@ const MOBILE_MORE_NAV: NavItem[] = [
   { href: "/suppliers", label: "Nhà cung cấp", shortLabel: "NCC", icon: Truck },
   { href: "/map", label: "Sơ đồ siêu thị 2D", shortLabel: "Sơ đồ 2D", icon: MapIcon },
   { href: "/admin", label: "Quản trị CRUD & Cột", shortLabel: "Quản trị Cột", icon: Wrench },
+  { href: "/trash", label: "Thùng rác", shortLabel: "Thùng rác", icon: Trash2 },
   { href: "/settings", label: "Cài đặt hệ thống", shortLabel: "Cài đặt", icon: Settings },
 ];
 
@@ -90,6 +93,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
   const { settings, isOnline } = useSettings();
   const [moreOpenPath, setMoreOpenPath] = useState<string | null>(null);
+  const [trashCount, setTrashCount] = useState<number>(0);
   const moreOpen = moreOpenPath === pathname;
 
   useEffect(() => {
@@ -97,6 +101,32 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       navigator.serviceWorker.register("/sw.js").catch(() => {});
     }
   }, []);
+
+  useEffect(() => {
+    let active = true;
+    const loadTrashCount = async () => {
+      try {
+        const res = await fetch("/api/trash", { cache: "no-store" });
+        if (!res.ok) return;
+        const data = (await res.json()) as { totalCount?: number };
+        if (active && typeof data.totalCount === "number") {
+          setTrashCount(data.totalCount);
+        }
+      } catch {
+        // Ignore network errors when offline
+      }
+    };
+
+    void loadTrashCount();
+    const onTrashUpdated = () => {
+      void loadTrashCount();
+    };
+    window.addEventListener("fuji-trash-updated", onTrashUpdated);
+    return () => {
+      active = false;
+      window.removeEventListener("fuji-trash-updated", onTrashUpdated);
+    };
+  }, [pathname]);
 
   const closeMore = () => setMoreOpenPath(null);
   const toggleMore = () =>
@@ -179,7 +209,19 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                     active ? "text-white" : "text-[#F58220]/90"
                   )}
                 />
-                <span className="truncate">{item.label}</span>
+                <span className="truncate flex-1">{item.label}</span>
+                {item.href === "/trash" && trashCount > 0 && (
+                  <span
+                    className={cn(
+                      "px-2 py-0.5 rounded-full text-[11px] font-black shrink-0",
+                      active
+                        ? "bg-white text-[#3E8724]"
+                        : "bg-[#F58220] text-white"
+                    )}
+                  >
+                    {trashCount > 99 ? "99+" : trashCount}
+                  </span>
+                )}
               </Link>
             );
           })}
@@ -274,9 +316,14 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                         : "bg-[#3B281C] text-[#FDF6EC] hover:bg-[#4A3123]"
                     )}
                   >
-                    <span className="flex items-center gap-3">
-                      <Icon className="w-5 h-5 text-[#F58220]" />
-                      <span>{item.label}</span>
+                    <span className="flex items-center gap-3 min-w-0">
+                      <Icon className="w-5 h-5 text-[#F58220] shrink-0" />
+                      <span className="truncate">{item.label}</span>
+                      {item.href === "/trash" && trashCount > 0 && (
+                        <span className="px-2 py-0.5 rounded-full bg-[#F58220] text-white text-[11px] font-black shrink-0">
+                          {trashCount > 99 ? "99+" : trashCount}
+                        </span>
+                      )}
                     </span>
                     <ChevronRight className="w-5 h-5 opacity-70" />
                   </Link>

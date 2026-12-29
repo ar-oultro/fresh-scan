@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { prisma } from "@/lib/prisma";
+import { moveToTrash } from "@/lib/trash";
 
 const updatePendingSchema = z.object({
   handlingRuleId: z.string().optional().nullable(),
@@ -118,8 +119,34 @@ export async function DELETE(
 ) {
   try {
     const { id } = await params;
+    const pendingItem = await prisma.pendingItem.findUnique({
+      where: { id },
+      include: {
+        product: { select: { barcode: true, name: true } },
+      },
+    });
+    if (!pendingItem) {
+      return NextResponse.json(
+        { error: "Không tìm thấy mục chờ xử lý" },
+        { status: 404 }
+      );
+    }
+
+    const title = pendingItem.product.name
+      ? `${pendingItem.product.barcode} — ${pendingItem.product.name}`
+      : pendingItem.product.barcode;
+    const expStr = pendingItem.expDate.toISOString().slice(0, 10);
+
+    const trash = await moveToTrash({
+      entityType: "PENDING_ITEM",
+      entityId: pendingItem.id,
+      title,
+      subtitle: `SL ${pendingItem.quantity} • HSD ${expStr} • ${pendingItem.status}`,
+      payload: { pendingItem },
+    });
+
     await prisma.pendingItem.delete({ where: { id } });
-    return NextResponse.json({ ok: true });
+    return NextResponse.json({ ok: true, trashId: trash.id });
   } catch (error) {
     console.error("DELETE /api/pending/[id] error:", error);
     return NextResponse.json({ error: "Không thể xoá mục chờ xử lý" }, { status: 500 });

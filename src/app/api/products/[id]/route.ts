@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { Prisma } from "@prisma/client";
 import { z } from "zod";
 import { prisma } from "@/lib/prisma";
+import { moveToTrash } from "@/lib/trash";
 
 const optionalNullablePullDays = z.preprocess(
   (v) => (v === undefined ? undefined : v === null || v === "" ? null : v),
@@ -128,8 +129,33 @@ export async function DELETE(
 ) {
   try {
     const { id } = await params;
+    const product = await prisma.product.findUnique({
+      where: { id },
+      include: { batches: true, pendingItems: true },
+    });
+    if (!product) {
+      return NextResponse.json(
+        { error: "Không tìm thấy sản phẩm" },
+        { status: 404 }
+      );
+    }
+
+    const trash = await moveToTrash({
+      entityType: "PRODUCT",
+      entityId: product.id,
+      title: product.name
+        ? `${product.barcode} — ${product.name}`
+        : product.barcode,
+      subtitle: `Kèm ${product.batches.length} lô hàng, ${product.pendingItems.length} hàng chờ`,
+      payload: {
+        product,
+        batches: product.batches,
+        pendingItems: product.pendingItems,
+      },
+    });
+
     await prisma.product.delete({ where: { id } });
-    return NextResponse.json({ ok: true });
+    return NextResponse.json({ ok: true, trashId: trash.id });
   } catch (error) {
     console.error("DELETE /api/products/[id] error:", error);
     return NextResponse.json(

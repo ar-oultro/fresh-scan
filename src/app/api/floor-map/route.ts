@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { prisma } from "@/lib/prisma";
+import { moveToTrash } from "@/lib/trash";
 
 const blockSchema = z.object({
   id: z.string(),
@@ -50,6 +51,51 @@ export async function PUT(req: Request) {
       return NextResponse.json({ error: "Dữ liệu sơ đồ không hợp lệ" }, { status: 400 });
     }
     const existing = await prisma.floorMap.findFirst();
+    const trashIds: string[] = [];
+
+    if (existing && Array.isArray(existing.blocks)) {
+      const nextIds = new Set(parsed.data.blocks.map((b) => b.id));
+      for (const rawBlk of existing.blocks) {
+        if (!rawBlk || typeof rawBlk !== "object" || Array.isArray(rawBlk)) {
+          continue;
+        }
+        const blk = rawBlk as {
+          id?: unknown;
+          label?: unknown;
+          x?: unknown;
+          y?: unknown;
+          [key: string]: unknown;
+        };
+        if (typeof blk.id !== "string" || !blk.id || nextIds.has(blk.id)) {
+          continue;
+        }
+        const blkId = blk.id;
+        const blkLabel = typeof blk.label === "string" ? blk.label : "";
+        const blkX = typeof blk.x === "number" ? blk.x : 0;
+        const blkY = typeof blk.y === "number" ? blk.y : 0;
+
+        const linkedProds = await prisma.product.findMany({
+          where: {
+            OR: [
+              { mapZoneId: blkId },
+              { mapZoneIds: { array_contains: [blkId] } },
+            ],
+          },
+          select: { id: true },
+        });
+        const linkedProductIds = linkedProds.map((p) => p.id);
+
+        const trash = await moveToTrash({
+          entityType: "MAP_BLOCK",
+          entityId: blkId,
+          title: blkLabel || blkId,
+          subtitle: `Tọa độ (${blkX}, ${blkY}) • ${linkedProductIds.length} SP`,
+          payload: { block: blk, linkedProductIds },
+        });
+        trashIds.push(trash.id);
+      }
+    }
+
     const map = existing
       ? await prisma.floorMap.update({
           where: { id: existing.id },
@@ -69,7 +115,7 @@ export async function PUT(req: Request) {
           },
         });
 
-    return NextResponse.json({ map });
+    return NextResponse.json({ map, trashIds });
   } catch (error) {
     console.error("PUT /api/floor-map error:", error);
     return NextResponse.json({ error: "Không thể lưu sơ đồ 2D" }, { status: 500 });

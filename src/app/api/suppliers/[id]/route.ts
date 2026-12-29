@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { Prisma } from "@prisma/client";
 import { z } from "zod";
 import { prisma } from "@/lib/prisma";
+import { moveToTrash } from "@/lib/trash";
 
 const updateSchema = z.object({
   code: z.string().optional().nullable(),
@@ -79,8 +80,32 @@ export async function DELETE(
 ) {
   try {
     const { id } = await params;
+    const supplier = await prisma.supplier.findUnique({
+      where: { id },
+      include: { products: { select: { id: true } } },
+    });
+    if (!supplier) {
+      return NextResponse.json(
+        { error: "Không tìm thấy nhà cung cấp" },
+        { status: 404 }
+      );
+    }
+
+    const trash = await moveToTrash({
+      entityType: "SUPPLIER",
+      entityId: supplier.id,
+      title: supplier.code
+        ? `${supplier.code} — ${supplier.name}`
+        : supplier.name,
+      subtitle: `Đang liên kết ${supplier.products.length} sản phẩm`,
+      payload: {
+        supplier,
+        linkedProductIds: supplier.products.map((p) => p.id),
+      },
+    });
+
     await prisma.supplier.delete({ where: { id } });
-    return NextResponse.json({ ok: true });
+    return NextResponse.json({ ok: true, trashId: trash.id });
   } catch (error) {
     console.error("DELETE /api/suppliers/[id] error:", error);
     return NextResponse.json({ error: "Không thể xoá NCC" }, { status: 500 });

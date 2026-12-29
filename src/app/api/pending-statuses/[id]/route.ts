@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { prisma } from "@/lib/prisma";
+import { moveToTrash } from "@/lib/trash";
 
 const updateSchema = z.object({
   label: z.string().min(1).optional(),
@@ -32,8 +33,24 @@ export async function DELETE(
 ) {
   try {
     const { id } = await params;
+    const status = await prisma.pendingStatus.findUnique({ where: { id } });
+    if (!status) {
+      return NextResponse.json(
+        { error: "Không tìm thấy trạng thái" },
+        { status: 404 }
+      );
+    }
+
+    const trash = await moveToTrash({
+      entityType: "PENDING_STATUS",
+      entityId: status.id,
+      title: status.label,
+      subtitle: `Mã ${status.code}${status.isResolved ? " • Đã xử lý" : ""}`,
+      payload: { status },
+    });
+
     await prisma.pendingStatus.delete({ where: { id } });
-    return NextResponse.json({ ok: true });
+    return NextResponse.json({ ok: true, trashId: trash.id });
   } catch (error) {
     console.error("DELETE /api/pending-statuses/[id] error:", error);
     return NextResponse.json({ error: "Không thể xoá trạng thái" }, { status: 500 });

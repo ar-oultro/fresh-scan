@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { Prisma } from "@prisma/client";
 import { z } from "zod";
 import { prisma } from "@/lib/prisma";
+import { moveToTrash } from "@/lib/trash";
 
 const VALID_FIELD_TYPES = [
   "TEXT",
@@ -128,8 +129,16 @@ export async function DELETE(
       );
     }
 
+    const trash = await moveToTrash({
+      entityType: "CUSTOM_FIELD",
+      entityId: existing.id,
+      title: existing.label,
+      subtitle: `Bảng ${existing.scope} • Kiểu ${existing.fieldType}`,
+      payload: { field: existing },
+    });
+
     await prisma.customField.delete({ where: { id } });
-    return NextResponse.json({ ok: true });
+    return NextResponse.json({ ok: true, trashId: trash.id });
   } catch (error) {
     console.error("DELETE /api/custom-fields/[id] error:", error);
     return NextResponse.json({ error: "Không thể xoá cột" }, { status: 500 });

@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useMemo, useRef, useState } from "react";
+import Link from "next/link";
 import * as XLSX from "xlsx";
 import {
   Store,
@@ -20,6 +21,8 @@ import {
   Loader2,
   RotateCcw,
   CalendarClock,
+  Trash2,
+  ExternalLink,
 } from "lucide-react";
 import {
   AppSettingsDto,
@@ -115,6 +118,42 @@ export default function SettingsPage() {
       ? Math.max(0, Math.round(val))
       : 1;
   }, [form.extra]);
+
+  const trashRetentionDays = useMemo(() => {
+    const val = form.extra?.trashRetentionDays;
+    return typeof val === "number" && Number.isFinite(val)
+      ? Math.max(0, Math.round(val))
+      : 30;
+  }, [form.extra]);
+
+  const trashMaxSizeMB = useMemo(() => {
+    const val = form.extra?.trashMaxSizeMB;
+    return typeof val === "number" && Number.isFinite(val) && val > 0
+      ? Math.round(val)
+      : 50;
+  }, [form.extra]);
+
+  const updateTrashRetentionDays = (days: number) => {
+    const safeDays = Math.max(0, Math.min(3650, Math.round(days) || 0));
+    setDraft((prev) => ({
+      ...prev,
+      extra: {
+        ...(prev.extra ?? {}),
+        trashRetentionDays: safeDays,
+      },
+    }));
+  };
+
+  const updateTrashMaxSizeMB = (mb: number) => {
+    const safeMB = Math.max(1, Math.min(10240, Math.round(mb) || 1));
+    setDraft((prev) => ({
+      ...prev,
+      extra: {
+        ...(prev.extra ?? {}),
+        trashMaxSizeMB: safeMB,
+      },
+    }));
+  };
 
   const updatePullRuleDays = (index: number, days: number) => {
     const safeDays = Math.max(0, Math.min(90, Math.round(days) || 0));
@@ -214,6 +253,8 @@ export default function SettingsPage() {
         ...(form.extra ?? {}),
         pullRules,
         defaultPullDays,
+        trashRetentionDays,
+        trashMaxSizeMB,
       },
     });
     if (saved) {
@@ -939,6 +980,130 @@ export default function SettingsPage() {
             </div>
           </div>
         )}
+      </section>
+
+      {/* 4b. Thùng rác & Lưu trữ tạm */}
+      <section className="fuji-card p-5 md:p-6 space-y-5">
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#E6D5C3] pb-3">
+          <div className="flex items-center gap-3">
+            <div className="w-10 h-10 rounded-xl bg-red-100 text-red-700 flex items-center justify-center">
+              <Trash2 className="w-5 h-5" />
+            </div>
+            <div>
+              <h2 className="text-lg font-extrabold text-[#2A1A10]">
+                Thùng rác &amp; Lưu trữ tạm
+              </h2>
+              <p className="text-xs text-[#6B5344]">
+                Cấu hình thời hạn tự động dọn mục đã xóa và giới hạn dung lượng lưu trữ của Thùng rác.
+              </p>
+            </div>
+          </div>
+
+          <Link
+            href="/trash"
+            className="fuji-btn-wood text-sm min-h-[42px] px-4 py-2"
+          >
+            <Trash2 className="w-4 h-4 text-[#F58220]" />
+            <span>Mở Thùng rác</span>
+            <ExternalLink className="w-3.5 h-3.5 opacity-80" />
+          </Link>
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+          {/* Thời hạn tự động xóa */}
+          <div className="p-4 rounded-2xl border border-[#E6D5C3] bg-[#FAF3E8] space-y-3">
+            <div>
+              <div className="text-sm font-bold text-[#2A1A10]">
+                Thời hạn giữ dữ liệu trong Thùng rác
+              </div>
+              <p className="text-xs text-[#6B5344] mt-0.5">
+                Sau số ngày này kể từ lúc xóa, mục trong thùng rác sẽ tự động được dọn sạch.
+              </p>
+            </div>
+
+            <div className="grid grid-cols-2 gap-2">
+              {[
+                { value: 7, label: "7 ngày" },
+                { value: 30, label: "30 ngày (mặc định)" },
+                { value: 60, label: "60 ngày" },
+                { value: 0, label: "Không tự xóa (0)" },
+              ].map((opt) => {
+                const selected = trashRetentionDays === opt.value;
+                return (
+                  <button
+                    key={opt.value}
+                    type="button"
+                    onClick={() => updateTrashRetentionDays(opt.value)}
+                    className={`px-3 py-2.5 rounded-xl text-xs font-bold border text-left transition-all cursor-pointer ${
+                      selected
+                        ? "bg-[#F58220] border-[#DE6E12] text-white shadow-sm"
+                        : "bg-white border-[#D9C3AC] text-[#2A1A10] hover:bg-[#FFF2E4]"
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                );
+              })}
+            </div>
+
+            <div className="flex items-center gap-2 pt-1">
+              <input
+                type="number"
+                min={0}
+                max={3650}
+                value={trashRetentionDays}
+                onChange={(e) =>
+                  updateTrashRetentionDays(Number(e.target.value))
+                }
+                className="fuji-input max-w-[140px] font-bold"
+              />
+              <span className="text-xs font-semibold text-[#6B5344]">
+                ngày (0 = giữ vô thời hạn)
+              </span>
+            </div>
+          </div>
+
+          {/* Giới hạn dung lượng */}
+          <div className="p-4 rounded-2xl border border-[#E6D5C3] bg-[#FAF3E8] space-y-3">
+            <div>
+              <div className="text-sm font-bold text-[#2A1A10]">
+                Giới hạn dung lượng Thùng rác (MB)
+              </div>
+              <p className="text-xs text-[#6B5344] mt-0.5">
+                Ngưỡng dung lượng tối đa dùng để cảnh báo và theo dõi trên thanh mức chứa. Mặc định 50 MB.
+              </p>
+            </div>
+
+            <div className="flex items-center gap-2">
+              <input
+                type="number"
+                min={1}
+                max={10240}
+                value={trashMaxSizeMB}
+                onChange={(e) => updateTrashMaxSizeMB(Number(e.target.value))}
+                className="fuji-input max-w-[160px] font-bold"
+              />
+              <span className="text-sm font-bold text-[#2A1A10]">MB</span>
+            </div>
+
+            <div className="flex flex-wrap gap-2">
+              {[20, 50, 100, 250].map((mb) => (
+                <button
+                  key={mb}
+                  type="button"
+                  onClick={() => updateTrashMaxSizeMB(mb)}
+                  className={`px-3 py-1.5 rounded-xl text-xs font-bold border cursor-pointer ${
+                    trashMaxSizeMB === mb
+                      ? "bg-[#4DA32F] border-[#3E8724] text-white"
+                      : "bg-white border-[#D9C3AC] text-[#2A1A10] hover:bg-[#EFF9EB]"
+                  }`}
+                >
+                  {mb} MB{mb === 50 ? " (Mặc định)" : ""}
+                </button>
+              ))}
+            </div>
+          </div>
+        </div>
       </section>
 
       {/* 5. Ghi chú bảo mật đang tạm tắt */}
