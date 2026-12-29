@@ -1,10 +1,11 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
-import { Columns3, Loader2, Pencil, Plus, SlidersHorizontal, Trash2 } from "lucide-react";
+import { Columns3, Pencil, Plus, SlidersHorizontal, Trash2 } from "lucide-react";
 import { DynamicFieldDisplay } from "@/components/fields/DynamicFieldDisplay";
 import { useSettings } from "@/components/settings/SettingsContext";
+import { FujiPageLoader } from "@/components/ui/FujiLoading";
 
 interface HandlingRule {
   id: string;
@@ -23,6 +24,7 @@ interface CustomFieldItem {
   label: string;
   fieldType: string;
   options?: unknown;
+  isSystem?: boolean;
   showOnScan: boolean;
   showInTable: boolean;
 }
@@ -74,7 +76,14 @@ export default function HandlingRulesPage() {
     };
   }, [load]);
 
-  const visibleFields = fields.filter((f) => f.showInTable);
+  const extraFields = useMemo(
+    () => fields.filter((f) => !f.isSystem),
+    [fields]
+  );
+  const visibleFields = useMemo(
+    () => extraFields.filter((f) => f.showInTable),
+    [extraFields]
+  );
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -101,7 +110,7 @@ export default function HandlingRulesPage() {
   const handleEdit = (r: HandlingRule) => {
     setEditingId(r.id);
     const customStrings: Record<string, string> = {};
-    for (const f of fields) customStrings[f.key] = String(r.customData?.[f.key] ?? "");
+    for (const f of extraFields) customStrings[f.key] = String(r.customData?.[f.key] ?? "");
     setForm({
       name: r.name,
       supplierName: r.supplierName ?? "",
@@ -131,7 +140,7 @@ export default function HandlingRulesPage() {
             <span>Phương án xử lý cận date</span>
           </h1>
           <p className="text-xs sm:text-sm text-[#E6D5C3]/85 mt-0.5">
-            Cấu hình khung ngày xử lý riêng theo từng sản phẩm / nhà cung cấp
+            Số ngày xử lý tính từ <strong>Ngày thu hàng khỏi quầy</strong> đổ về (VD: thu trước HSD 2 ngày thì phương án 7 ngày sẽ báo trước HSD 9 ngày)
           </p>
         </div>
 
@@ -194,7 +203,9 @@ export default function HandlingRulesPage() {
               />
             </label>
             <label className="space-y-1">
-              <span className="text-xs font-bold text-[#6B5344]">Xử lý trước (ngày) *</span>
+              <span className="text-xs font-bold text-[#6B5344]">
+                Số ngày xử lý trước Ngày thu hàng *
+              </span>
               <input
                 required
                 type="number"
@@ -204,6 +215,9 @@ export default function HandlingRulesPage() {
                 className="fuji-input"
               />
             </label>
+            <div className="sm:col-span-4 rounded-xl bg-[#FAF3E8] border border-[#E6D5C3] px-3.5 py-2 text-xs text-[#6B5344]">
+              💡 <strong>Cách tính chuẩn siêu thị:</strong> Mốc báo date tính từ <strong>Ngày thu hàng khỏi quầy</strong> đổ về. Ví dụ sản phẩm thu trước HSD 2 ngày, chọn phương án <strong>{form.daysBeforeExpiry || 0} ngày</strong> → hệ thống bắt đầu báo trước HSD <strong>{(form.daysBeforeExpiry || 0) + 2} ngày</strong>.
+            </div>
             <label className="space-y-1 sm:col-span-3">
               <span className="text-xs font-bold text-[#6B5344]">
                 Mô tả / Hướng dẫn nhân viên
@@ -224,7 +238,7 @@ export default function HandlingRulesPage() {
                 className="w-full h-11 rounded-xl border border-[#D9C3AC] p-1 bg-white cursor-pointer"
               />
             </label>
-            {fields.map((f) => (
+            {extraFields.map((f) => (
               <label key={f.id} className="space-y-1">
                 <span className="text-xs font-bold text-[#DE6E12]">{f.label}</span>
                 <input
@@ -256,6 +270,9 @@ export default function HandlingRulesPage() {
         </form>
       )}
 
+      {loading ? (
+        <FujiPageLoader message="Đang tải phương án xử lý..." />
+      ) : (
       <div className="fuji-card overflow-hidden">
         <div className="overflow-x-auto">
           <table className="w-full text-sm text-left">
@@ -263,7 +280,7 @@ export default function HandlingRulesPage() {
               <tr>
                 <th className="px-4 py-3.5">Phương án</th>
                 <th className="px-4 py-3.5">Nhà cung cấp</th>
-                <th className="px-4 py-3.5">Khung xử lý</th>
+                <th className="px-4 py-3.5">Số ngày xử lý trước Ngày thu hàng</th>
                 <th className="px-4 py-3.5">Ghi chú</th>
                 {visibleFields.map((f) => (
                   <th key={f.id} className="px-4 py-3.5 text-[#DE6E12]">
@@ -274,16 +291,7 @@ export default function HandlingRulesPage() {
               </tr>
             </thead>
             <tbody className="divide-y divide-[#EFE2D0]">
-              {loading ? (
-                <tr>
-                  <td colSpan={5 + visibleFields.length} className="px-4 py-10 text-center text-[#6B5344]">
-                    <div className="inline-flex items-center gap-2">
-                      <Loader2 className="w-5 h-5 animate-spin text-[#F58220]" />
-                      <span>Đang tải phương án xử lý...</span>
-                    </div>
-                  </td>
-                </tr>
-              ) : items.length === 0 ? (
+              {items.length === 0 ? (
                 <tr>
                   <td colSpan={5 + visibleFields.length} className="px-4 py-10 text-center text-[#6B5344]">
                     Chưa có phương án nào. Hãy bấm <strong>Thêm phương án</strong>.
@@ -306,7 +314,7 @@ export default function HandlingRulesPage() {
                     </td>
                     <td className="px-4 py-3.5">
                       <span className="px-2.5 py-1 rounded-full text-xs font-bold bg-[#FFF0DC] text-[#DE6E12] border border-[#F58220]/30">
-                        Trước {r.daysBeforeExpiry} ngày
+                        Trước ngày thu {r.daysBeforeExpiry} ngày
                       </span>
                     </td>
                     <td className="px-4 py-3.5 text-[#6B5344]">{r.description || "—"}</td>
@@ -346,6 +354,7 @@ export default function HandlingRulesPage() {
           </table>
         </div>
       </div>
+      )}
     </div>
   );
 }

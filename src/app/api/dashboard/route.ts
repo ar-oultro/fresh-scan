@@ -1,6 +1,11 @@
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
-import { daysUntilExpiry } from "@/lib/utils";
+import {
+  calcAlertDateInfo,
+  daysUntilExpiry,
+  resolvePullDaysBefore,
+  type PullRuleItem,
+} from "@/lib/utils";
 
 type DashboardRange = "today" | "7d" | "30d";
 
@@ -57,12 +62,14 @@ export async function GET(req: Request) {
       recentAuditLogs,
       notifications,
       unreadCount,
+      appSetting,
     ] = await Promise.all([
       prisma.batch.findMany({
         where: { status: "ACTIVE" },
         select: {
           id: true,
           productId: true,
+          mfgDate: true,
           expDate: true,
           quantity: true,
           handlingRule: {
@@ -75,6 +82,7 @@ export async function GET(req: Request) {
               name: true,
               imageData: true,
               internalCode: true,
+              pullDaysBefore: true,
               alertDaysBefore: true,
               mapZoneId: true,
               mapZoneIds: true,
@@ -86,6 +94,7 @@ export async function GET(req: Request) {
                   code: true,
                   name: true,
                   supportsReturn: true,
+                  pullDaysBefore: true,
                   alertDaysBefore: true,
                 },
               },
@@ -187,7 +196,23 @@ export async function GET(req: Request) {
         take: 10,
       }),
       prisma.notificationLog.count({ where: { isRead: false } }),
+      prisma.appSetting.findUnique({
+        where: { id: "default" },
+        select: { extra: true },
+      }),
     ]);
+
+    const extraObj =
+      appSetting?.extra &&
+      typeof appSetting.extra === "object" &&
+      !Array.isArray(appSetting.extra)
+        ? (appSetting.extra as Record<string, unknown>)
+        : {};
+    const pullRules = Array.isArray(extraObj.pullRules)
+      ? (extraObj.pullRules as PullRuleItem[])
+      : null;
+    const defaultPullDays =
+      typeof extraObj.defaultPullDays === "number" ? extraObj.defaultPullDays : 1;
 
     // Recover original pre-sold-out quantity from AuditLog when batch.quantity was zeroed
     const zeroQtySoldIds = soldOutBatchesInRange
@@ -230,6 +255,15 @@ export async function GET(req: Request) {
       const effectiveAlertDays =
         b.product.supplier?.alertDaysBefore ?? b.product.alertDaysBefore;
       const daysLeft = daysUntilExpiry(b.expDate);
+      const { days: pullDays } = resolvePullDaysBefore({
+        mfgDate: b.mfgDate,
+        expDate: b.expDate,
+        productPullDays: b.product.pullDaysBefore,
+        supplierPullDays: b.product.supplier?.pullDaysBefore,
+        pullRules,
+        defaultPullDays,
+      });
+      const alertInfo = calcAlertDateInfo(b.expDate, effectiveAlertDays, pullDays);
 
       return {
         id: b.id,
@@ -242,6 +276,10 @@ export async function GET(req: Request) {
         internalCode: b.product.internalCode ?? null,
         expDate: b.expDate,
         daysLeft,
+        pullDate: alertInfo.pullDateFormatted,
+        daysToPull: alertInfo.daysToPull,
+        pullDaysBefore: alertInfo.pullDaysBefore,
+        alertDate: alertInfo.alertDateFormatted,
         alertDaysBefore: effectiveAlertDays,
         quantity: b.quantity,
         ruleName: rule?.name ?? "Chưa gán",
@@ -399,10 +437,24 @@ export async function GET(req: Request) {
       const daysLeft = daysUntilExpiry(b.expDate);
       const effectiveAlertDays =
         b.product.supplier?.alertDaysBefore ?? b.product.alertDaysBefore;
+      const { days: pullDays } = resolvePullDaysBefore({
+        mfgDate: b.mfgDate,
+        expDate: b.expDate,
+        productPullDays: b.product.pullDaysBefore,
+        supplierPullDays: b.product.supplier?.pullDaysBefore,
+        pullRules,
+        defaultPullDays,
+      });
+      const alertInfo = calcAlertDateInfo(b.expDate, effectiveAlertDays, pullDays);
 
       if (daysLeft < 0) expiredCount += 1;
-      if (daysLeft <= effectiveAlertDays) {
+      if (alertInfo.daysToPull <= 0) {
         needPickupTodayCount += 1;
+      } else if (alertInfo.daysToAlert <= 0 || alertInfo.daysToPull <= 7) {
+        nearExpiryBatchesCount += 1;
+      }
+
+      if (alertInfo.mustPullNow || alertInfo.daysToAlert <= 0) {
         activeNeedActionQty += b.quantity;
         const rule = b.handlingRule ?? b.product.defaultHandlingRule;
         addRuleStat(
@@ -411,11 +463,8 @@ export async function GET(req: Request) {
           b.quantity
         );
       }
-      if (daysLeft >= 0 && daysLeft <= 7) {
-        nearExpiryBatchesCount += 1;
-      }
 
-      if (daysLeft <= 0 && b.expDate >= startDate) {
+      if (alertInfo.daysToPull <= 0 && b.expDate >= startDate) {
         addSlowStat(
           b.product.barcode,
           b.product.name,
@@ -426,7 +475,7 @@ export async function GET(req: Request) {
 
       const supStat = resolveSupplierStat(b.product);
       supStat.activeBatches += 1;
-      if (daysLeft <= effectiveAlertDays) {
+      if (alertInfo.mustPullNow || alertInfo.daysToAlert <= 0) {
         supStat.nearExpiryBatches += 1;
       }
     }

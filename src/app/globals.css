@@ -42,6 +42,23 @@ table td {
 }
 
 @layer base {
+  input,
+  textarea,
+  select {
+    color: #2A1A10;
+  }
+
+  input::placeholder,
+  textarea::placeholder {
+    color: #8C7260;
+    opacity: 1;
+  }
+
+  option {
+    color: #2A1A10;
+    background-color: #FFFBF5;
+  }
+
   button,
   [role="button"],
   a.fuji-btn-primary,

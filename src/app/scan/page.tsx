@@ -5,6 +5,7 @@ import { Layers, RefreshCw, Snowflake, Trash2, WifiOff } from "lucide-react";
 import { BarcodeScanner } from "@/components/scan/BarcodeScanner";
 import { ProductScanCard } from "@/components/scan/ProductScanCard";
 import { QuickCreateProductForm } from "@/components/scan/QuickCreateProductForm";
+import { FujiPageLoader } from "@/components/ui/FujiLoading";
 import type {
   FloorMapDto,
   ProductScanDto,
@@ -237,9 +238,7 @@ export default function ScanPage() {
       />
 
       {loading && (
-        <div className="p-4 rounded-2xl bg-white border border-slate-200 text-center text-sm text-slate-500">
-          Đang tra cứu sản phẩm...
-        </div>
+        <FujiPageLoader compact message="Đang tra cứu mã vạch..." />
       )}
 
       {error && (

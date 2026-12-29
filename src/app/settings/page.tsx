@@ -19,6 +19,7 @@ import {
   Check,
   Loader2,
   RotateCcw,
+  CalendarClock,
 } from "lucide-react";
 import {
   AppSettingsDto,
@@ -26,6 +27,8 @@ import {
   DEFAULT_APP_SETTINGS,
   useSettings,
 } from "@/components/settings/SettingsContext";
+import { FujiOverlayLoader, FujiPageLoader } from "@/components/ui/FujiLoading";
+import { DEFAULT_PULL_RULES, type PullRuleItem } from "@/lib/utils";
 
 const BARCODE_FORMAT_OPTIONS: Array<{
   id: string;
@@ -73,9 +76,93 @@ export default function SettingsPage() {
 
   const [draft, setDraft] = useState<Partial<AppSettingsDto>>({});
   const form = useMemo<AppSettingsDto>(
-    () => ({ ...settings, ...draft }),
+    () => ({
+      ...settings,
+      ...draft,
+      extra: {
+        ...(settings.extra ?? {}),
+        ...(draft.extra ?? {}),
+      },
+    }),
     [settings, draft]
   );
+
+  const pullRules = useMemo<PullRuleItem[]>(() => {
+    const raw = form.extra?.pullRules;
+    if (Array.isArray(raw) && raw.length > 0) {
+      return DEFAULT_PULL_RULES.map((def, idx) => {
+        const candidate = raw[idx] as Partial<PullRuleItem> | undefined;
+        return {
+          maxShelfLifeDays:
+            candidate && "maxShelfLifeDays" in candidate
+              ? (candidate.maxShelfLifeDays ?? null)
+              : def.maxShelfLifeDays,
+          pullDaysBefore:
+            typeof candidate?.pullDaysBefore === "number" &&
+            Number.isFinite(candidate.pullDaysBefore)
+              ? Math.max(0, Math.round(candidate.pullDaysBefore))
+              : def.pullDaysBefore,
+          label: def.label,
+        };
+      });
+    }
+    return DEFAULT_PULL_RULES;
+  }, [form.extra]);
+
+  const defaultPullDays = useMemo(() => {
+    const val = form.extra?.defaultPullDays;
+    return typeof val === "number" && Number.isFinite(val)
+      ? Math.max(0, Math.round(val))
+      : 1;
+  }, [form.extra]);
+
+  const updatePullRuleDays = (index: number, days: number) => {
+    const safeDays = Math.max(0, Math.min(90, Math.round(days) || 0));
+    const nextRules = pullRules.map((r, idx) => {
+      if (idx !== index) return r;
+      const prefix =
+        r.maxShelfLifeDays === 29
+          ? "Vòng đời < 30 ngày"
+          : r.maxShelfLifeDays === 45
+            ? "Vòng đời 30 – 45 ngày"
+            : "Vòng đời > 45 ngày";
+      return {
+        ...r,
+        pullDaysBefore: safeDays,
+        label: `${prefix} → Thu trước HSD ${safeDays} ngày`,
+      };
+    });
+    setDraft((prev) => ({
+      ...prev,
+      extra: {
+        ...(prev.extra ?? {}),
+        pullRules: nextRules,
+      },
+    }));
+  };
+
+  const updateDefaultPullDays = (days: number) => {
+    const safeDays = Math.max(0, Math.min(90, Math.round(days) || 0));
+    setDraft((prev) => ({
+      ...prev,
+      extra: {
+        ...(prev.extra ?? {}),
+        defaultPullDays: safeDays,
+      },
+    }));
+  };
+
+  const handleResetPullRules = () => {
+    setDraft((prev) => ({
+      ...prev,
+      extra: {
+        ...(prev.extra ?? {}),
+        pullRules: DEFAULT_PULL_RULES,
+        defaultPullDays: 1,
+      },
+    }));
+    showToast("Đã đặt lại quy tắc thu hàng mặc định (1 / 2 / 3 ngày) — bấm Lưu để áp dụng");
+  };
   const [backingUp, setBackingUp] = useState(false);
   const [exportingExcel, setExportingExcel] = useState(false);
   const [restoring, setRestoring] = useState(false);
@@ -123,6 +210,11 @@ export default function SettingsPage() {
       autoMergeSameExp: form.autoMergeSameExp,
       barcodeFormats: form.barcodeFormats,
       disableAuth: form.disableAuth,
+      extra: {
+        ...(form.extra ?? {}),
+        pullRules,
+        defaultPullDays,
+      },
     });
     if (saved) {
       setDraft({});
@@ -268,8 +360,26 @@ export default function SettingsPage() {
 
   const opacityPercent = Math.round(form.bgOpacity * 100);
 
+  const overlayMessage = saving
+    ? "Đang lưu cài đặt FujiMart..."
+    : restoring
+      ? "Đang khôi phục dữ liệu từ JSON..."
+      : backingUp
+        ? "Đang tạo bản sao lưu JSON..."
+        : exportingExcel
+          ? "Đang xuất toàn bộ dữ liệu ra Excel..."
+          : "Đang xử lý...";
+
+  if (loading) {
+    return <FujiPageLoader message="Đang tải cài đặt FujiMart..." />;
+  }
+
   return (
     <form onSubmit={handleSave} className="space-y-6 pb-8">
+      <FujiOverlayLoader
+        show={saving || backingUp || restoring || exportingExcel}
+        message={overlayMessage}
+      />
       {/* Header */}
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
         <div>
@@ -545,7 +655,7 @@ export default function SettingsPage() {
           <div className="p-4 rounded-2xl border border-[#E6D5C3] bg-[#FAF3E8] space-y-2.5">
             <label className="block space-y-1">
               <span className="text-sm font-bold text-[#2A1A10]">
-                Ngưỡng ngày báo date mặc định (ngày trước HSD)
+                Ngưỡng ngày báo date mặc định (ngày trước Ngày thu hàng)
               </span>
               <input
                 type="number"
@@ -637,6 +747,109 @@ export default function SettingsPage() {
                 </label>
               );
             })}
+          </div>
+        </div>
+      </section>
+
+      {/* 3b. Quy tắc tự động tính Ngày thu hàng theo vòng đời (NSX → HSD) */}
+      <section className="fuji-card p-5 md:p-6 space-y-5">
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#E6D5C3] pb-3">
+          <div className="flex items-center gap-3">
+            <div className="w-10 h-10 rounded-xl bg-red-100 text-red-700 flex items-center justify-center">
+              <CalendarClock className="w-5 h-5" />
+            </div>
+            <div>
+              <h2 className="text-lg font-extrabold text-[#2A1A10]">
+                Quy tắc tự động tính Ngày thu hàng theo vòng đời (NSX → HSD)
+              </h2>
+              <p className="text-xs text-[#6B5344]">
+                Khi lô có NSX &amp; HSD, hệ thống tự tính vòng đời và suy ra số ngày phải thu hàng khỏi quầy trước HSD. Phương án xử lý sẽ tính từ ngày thu hàng đổ về.
+              </p>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            onClick={handleResetPullRules}
+            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-[#D9C3AC] bg-[#FAF3E8] hover:bg-[#F2E5D3] text-xs font-bold text-[#2A1A10] cursor-pointer"
+          >
+            <RotateCcw className="w-3.5 h-3.5" />
+            <span>Mặc định (1 / 2 / 3 ngày)</span>
+          </button>
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+          {pullRules.map((rule, idx) => {
+            const title =
+              rule.maxShelfLifeDays === 29
+                ? "Vòng đời ngắn (< 30 ngày)"
+                : rule.maxShelfLifeDays === 45
+                  ? "Vòng đời trung bình (30 – 45 ngày)"
+                  : "Vòng đời dài (> 45 ngày)";
+            const hint =
+              rule.maxShelfLifeDays === 29
+                ? "Mặc định: Thu trước HSD 1 ngày"
+                : rule.maxShelfLifeDays === 45
+                  ? "Mặc định: Thu trước HSD 2 ngày"
+                  : "Mặc định: Thu trước HSD 3 ngày";
+
+            return (
+              <div
+                key={rule.maxShelfLifeDays ?? "unlimited"}
+                className="p-4 rounded-2xl border border-[#E6D5C3] bg-[#FAF3E8] space-y-2"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-sm font-extrabold text-[#2A1A10]">
+                    {title}
+                  </span>
+                  <span className="px-2.5 py-0.5 rounded-full bg-red-100 text-red-700 text-xs font-black">
+                    Thu trước {rule.pullDaysBefore} ngày
+                  </span>
+                </div>
+                <p className="text-xs text-[#6B5344]">{hint}</p>
+                <div className="flex items-center gap-2 pt-1">
+                  <input
+                    type="number"
+                    min={0}
+                    max={90}
+                    value={rule.pullDaysBefore}
+                    onChange={(e) => updatePullRuleDays(idx, Number(e.target.value))}
+                    className="fuji-input max-w-[140px] font-bold"
+                  />
+                  <span className="text-xs font-semibold text-[#6B5344]">
+                    ngày trước HSD
+                  </span>
+                </div>
+              </div>
+            );
+          })}
+
+          {/* Fallback when no MFG date */}
+          <div className="p-4 rounded-2xl border-2 border-[#F58220]/40 bg-[#FFF7ED] space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-sm font-extrabold text-[#2A1A10]">
+                Mặc định khi không có NSX
+              </span>
+              <span className="px-2.5 py-0.5 rounded-full bg-[#F58220] text-white text-xs font-black">
+                Thu trước {defaultPullDays} ngày
+              </span>
+            </div>
+            <p className="text-xs text-[#6B5344]">
+              Áp dụng khi sản phẩm &amp; NCC đều chưa cấu hình riêng và lô không có NSX.
+            </p>
+            <div className="flex items-center gap-2 pt-1">
+              <input
+                type="number"
+                min={0}
+                max={90}
+                value={defaultPullDays}
+                onChange={(e) => updateDefaultPullDays(Number(e.target.value))}
+                className="fuji-input max-w-[140px] font-bold"
+              />
+              <span className="text-xs font-semibold text-[#6B5344]">
+                ngày trước HSD
+              </span>
+            </div>
           </div>
         </div>
       </section>

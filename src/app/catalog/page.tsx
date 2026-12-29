@@ -35,9 +35,10 @@ import type {
   SupplierDto,
 } from "@/components/scan/types";
 import { useUndoToast } from "@/components/settings/SettingsContext";
+import { FujiPageLoader } from "@/components/ui/FujiLoading";
 import { compressToWebp } from "@/lib/image-webp";
 import { cacheCatalogProducts } from "@/lib/offline-store";
-import { cn, formatDateTime } from "@/lib/utils";
+import { cn, formatDateTime, PULL_PRESET_OPTIONS } from "@/lib/utils";
 
 interface CatalogProduct {
   id: string;
@@ -48,6 +49,7 @@ interface CatalogProduct {
   supplierId: string | null;
   supplierName: string | null;
   supplier: SupplierDto | null;
+  pullDaysBefore?: number | null;
   alertDaysBefore: number;
   defaultHandlingRuleId: string | null;
   defaultHandlingRule: HandlingRuleDto | null;
@@ -66,6 +68,7 @@ interface CatalogFormState {
   mapZoneIds: string[];
   supplierId: string;
   supplierName: string;
+  pullDaysBefore: number | null;
   alertDaysBefore: number;
   defaultHandlingRuleId: string;
   customData: Record<string, unknown>;
@@ -79,6 +82,7 @@ const EMPTY_FORM: CatalogFormState = {
   mapZoneIds: [],
   supplierId: "",
   supplierName: "",
+  pullDaysBefore: null,
   alertDaysBefore: 7,
   defaultHandlingRuleId: "",
   customData: {},
@@ -189,8 +193,8 @@ export default function CatalogPage() {
     [fields]
   );
   const visibleExtraTableFields = useMemo(
-    () => extraFields.filter((f) => f.showInTable),
-    [extraFields]
+    () => fields.filter((f) => f.showInTable && !f.isSystem),
+    [fields]
   );
 
   const smartPasteTargetFields = useMemo<SmartPasteTargetField[]>(() => {
@@ -236,6 +240,7 @@ export default function CatalogPage() {
       mapZoneIds: normalizeZoneIds(p),
       supplierId: p.supplierId ?? "",
       supplierName: p.supplier?.name ?? p.supplierName ?? "",
+      pullDaysBefore: p.pullDaysBefore ?? null,
       alertDaysBefore: p.supplier?.alertDaysBefore ?? p.alertDaysBefore ?? 7,
       defaultHandlingRuleId: p.defaultHandlingRuleId ?? "",
       customData: customVals,
@@ -292,6 +297,7 @@ export default function CatalogPage() {
           mapZoneIds: form.mapZoneIds,
           supplierId: form.supplierId || null,
           supplierName: form.supplierName.trim() || null,
+          pullDaysBefore: form.pullDaysBefore,
           alertDaysBefore: form.alertDaysBefore,
           defaultHandlingRuleId: form.defaultHandlingRuleId || null,
           customData: form.customData,
@@ -593,13 +599,72 @@ export default function CatalogPage() {
 
             <div className="space-y-1">
               <span className="text-xs font-bold text-[#2A1A10] uppercase block">
-                Báo date trước (ngày)
+                Báo date trước thu (ngày)
               </span>
               <NumberStepper
                 value={form.alertDaysBefore}
                 min={0}
                 onChange={(n) => setForm({ ...form, alertDaysBefore: n })}
               />
+            </div>
+          </div>
+
+          {/* Quy tắc thu hàng khỏi quầy (1 chạm) */}
+          <div className="p-3.5 rounded-2xl bg-[#FAF3E8] border border-[#E6D5C3] space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-xs font-bold text-[#2A1A10] uppercase">
+                Thu hàng khỏi quầy trước HSD
+              </span>
+              <span className="text-[11px] text-[#6B5344]">
+                Mặc định theo nhóm vòng đời sản phẩm hoặc kế thừa NCC
+              </span>
+            </div>
+            <div className="flex flex-wrap gap-2">
+              <button
+                type="button"
+                onClick={() => setForm({ ...form, pullDaysBefore: null })}
+                className={cn(
+                  "px-3.5 py-2 rounded-xl border text-xs font-bold transition-all cursor-pointer",
+                  form.pullDaysBefore === null
+                    ? "bg-[#2C1D14] border-[#2C1D14] text-white shadow-sm"
+                    : "bg-white border-[#D9C3AC] text-[#2A1A10] hover:bg-[#FFFBF5]"
+                )}
+              >
+                Theo NCC
+                {(() => {
+                  const sup = suppliers.find((s) => s.id === form.supplierId);
+                  return sup && typeof sup.pullDaysBefore === "number"
+                    ? ` (-${sup.pullDaysBefore}d)`
+                    : "";
+                })()}
+              </button>
+
+              {PULL_PRESET_OPTIONS.map((opt) => {
+                const active = form.pullDaysBefore === opt.days;
+                const compactHint =
+                  opt.days === 1
+                    ? "<30d"
+                    : opt.days === 2
+                      ? "30–45d"
+                      : opt.days === 3
+                        ? ">45d"
+                        : "dài ngày";
+                return (
+                  <button
+                    key={opt.days}
+                    type="button"
+                    onClick={() => setForm({ ...form, pullDaysBefore: opt.days })}
+                    className={cn(
+                      "px-3.5 py-2 rounded-xl border text-xs font-bold transition-all cursor-pointer",
+                      active
+                        ? "bg-[#F58220] border-[#F58220] text-white shadow-sm ring-2 ring-[#F58220]/30"
+                        : "bg-white border-[#D9C3AC] text-[#2A1A10] hover:bg-[#FFFBF5]"
+                    )}
+                  >
+                    {opt.shortLabel} ({compactHint})
+                  </button>
+                );
+              })}
             </div>
           </div>
 
@@ -766,39 +831,34 @@ export default function CatalogPage() {
         </span>
       </div>
 
-      {/* Desktop Table */}
-      <div className="hidden md:block fuji-card overflow-x-auto">
-        <table className="w-full text-sm text-left">
-          <thead className="bg-[#FAF3E8] border-b border-[#E6D5C3] text-xs text-[#6B5344] uppercase font-bold">
-            <tr>
-              <th className="px-4 py-3">Ảnh</th>
-              <th className="px-4 py-3 sticky left-0 bg-[#FAF3E8] z-10">
-                Mã vạch (Barcode)
-              </th>
-              <th className="px-4 py-3">Tên sản phẩm</th>
-              <th className="px-4 py-3">Mã nội bộ</th>
-              <th className="px-4 py-3">Nhà cung cấp</th>
-              <th className="px-4 py-3">Vị trí Sơ đồ 2D</th>
-              <th className="px-4 py-3">Phương án xử lý</th>
-              {visibleExtraTableFields.map((f) => (
-                <th key={f.id} className="px-4 py-3 text-[#B45309]">
-                  {f.label}
-                </th>
-              ))}
-              <th className="px-4 py-3 text-right">Thao tác</th>
-            </tr>
-          </thead>
-          <tbody className="divide-y divide-[#F0E4D6]">
-            {loading ? (
-              <tr>
-                <td
-                  colSpan={8 + visibleExtraTableFields.length}
-                  className="px-4 py-10 text-center text-[#6B5344]"
-                >
-                  Đang tải danh mục sản phẩm...
-                </td>
-              </tr>
-            ) : items.length === 0 ? (
+      {loading ? (
+        <FujiPageLoader message="Đang tải Danh mục sản phẩm..." />
+      ) : (
+        <>
+          {/* Desktop Table */}
+          <div className="hidden md:block fuji-card overflow-x-auto">
+            <table className="w-full text-sm text-left">
+              <thead className="bg-[#FAF3E8] border-b border-[#E6D5C3] text-xs text-[#6B5344] uppercase font-bold">
+                <tr>
+                  <th className="px-4 py-3">Ảnh</th>
+                  <th className="px-4 py-3 sticky left-0 bg-[#FAF3E8] z-10">
+                    Mã vạch (Barcode)
+                  </th>
+                  <th className="px-4 py-3">Tên sản phẩm</th>
+                  <th className="px-4 py-3">Mã nội bộ</th>
+                  <th className="px-4 py-3">Nhà cung cấp</th>
+                  <th className="px-4 py-3">Vị trí Sơ đồ 2D</th>
+                  <th className="px-4 py-3">Thu & Xử lý</th>
+                  {visibleExtraTableFields.map((f) => (
+                    <th key={f.id} className="px-4 py-3 text-[#B45309]">
+                      {f.label}
+                    </th>
+                  ))}
+                  <th className="px-4 py-3 text-right">Thao tác</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[#F0E4D6]">
+                {items.length === 0 ? (
               <tr>
                 <td
                   colSpan={8 + visibleExtraTableFields.length}
@@ -907,18 +967,33 @@ export default function CatalogPage() {
                     </td>
 
                     <td className="px-4 py-3">
-                      {p.defaultHandlingRule ? (
+                      <div className="flex flex-wrap items-center gap-1.5">
                         <span
-                          className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-bold text-white"
-                          style={{
-                            backgroundColor: p.defaultHandlingRule.color,
-                          }}
+                          className={cn(
+                            "inline-flex items-center px-2 py-0.5 rounded-full text-xs font-bold border",
+                            p.pullDaysBefore !== null && p.pullDaysBefore !== undefined
+                              ? "bg-orange-50 border-orange-300 text-orange-800"
+                              : "bg-[#FAF3E8] border-[#D9C3AC] text-[#6B5344]"
+                          )}
+                          title={
+                            p.pullDaysBefore !== null && p.pullDaysBefore !== undefined
+                              ? "Quy tắc thu hàng riêng của SP"
+                              : "Kế thừa từ NCC / mặc định"
+                          }
                         >
-                          {p.defaultHandlingRule.name}
+                          -{p.pullDaysBefore ?? p.supplier?.pullDaysBefore ?? 1}d thu
                         </span>
-                      ) : (
-                        <span className="text-[#6B5344]/60">—</span>
-                      )}
+                        {p.defaultHandlingRule && (
+                          <span
+                            className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-bold text-white"
+                            style={{
+                              backgroundColor: p.defaultHandlingRule.color,
+                            }}
+                          >
+                            {p.defaultHandlingRule.name}
+                          </span>
+                        )}
+                      </div>
                     </td>
 
                     {visibleExtraTableFields.map((f) => (
@@ -960,11 +1035,7 @@ export default function CatalogPage() {
 
       {/* Mobile Touch Cards */}
       <div className="md:hidden space-y-3">
-        {loading ? (
-          <div className="fuji-card p-6 text-center text-sm text-[#6B5344]">
-            Đang tải danh mục sản phẩm...
-          </div>
-        ) : items.length === 0 ? (
+        {items.length === 0 ? (
           <div className="fuji-card p-6 text-center text-sm text-[#6B5344]">
             Chưa có sản phẩm nào. Bấm <strong>Dán / Nhập Excel</strong> hoặc{" "}
             <strong>+ Thêm sản phẩm</strong>.
@@ -1032,6 +1103,17 @@ export default function CatalogPage() {
                     </span>
                   )}
 
+                  <span
+                    className={cn(
+                      "px-2.5 py-1 rounded-full font-bold border",
+                      p.pullDaysBefore !== null && p.pullDaysBefore !== undefined
+                        ? "bg-orange-50 border-orange-300 text-orange-800"
+                        : "bg-[#FAF3E8] border-[#D9C3AC] text-[#6B5344]"
+                    )}
+                  >
+                    -{p.pullDaysBefore ?? p.supplier?.pullDaysBefore ?? 1}d thu
+                  </span>
+
                   {zones.map((zId) => {
                     const block = mapBlocks.find((b) => b.id === zId);
                     return (
@@ -1092,6 +1174,8 @@ export default function CatalogPage() {
           })
         )}
       </div>
+        </>
+      )}
 
       {/* Lightbox phóng to ảnh */}
       {zoomedProduct && (

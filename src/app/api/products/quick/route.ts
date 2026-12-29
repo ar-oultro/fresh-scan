@@ -3,6 +3,11 @@ import { Prisma } from "@prisma/client";
 import { z } from "zod";
 import { prisma } from "@/lib/prisma";
 
+const optionalNullablePullDays = z.preprocess(
+  (v) => (v === undefined ? undefined : v === null || v === "" ? null : v),
+  z.coerce.number().int().min(0).nullable().optional()
+);
+
 const quickCreateSchema = z.object({
   barcode: z.string().trim().min(1, "Thiếu mã vạch"),
   name: z.string().optional().nullable(),
@@ -11,6 +16,7 @@ const quickCreateSchema = z.object({
   mapZoneIds: z.array(z.string()).optional().default([]),
   supplierId: z.string().optional().nullable(),
   supplierName: z.string().optional().nullable(),
+  pullDaysBefore: optionalNullablePullDays,
   alertDaysBefore: z.coerce.number().int().min(0).default(7),
   defaultHandlingRuleId: z.string().optional().nullable(),
   customData: z.record(z.string(), z.unknown()).optional(),
@@ -53,6 +59,7 @@ export async function POST(req: Request) {
         mapZoneIds: cleanZones as Prisma.InputJsonValue,
         supplierId: sup?.id ?? null,
         supplierName: sup?.name ?? (data.supplierName?.trim() || null),
+        pullDaysBefore: data.pullDaysBefore ?? null,
         alertDaysBefore: data.alertDaysBefore ?? sup?.alertDaysBefore ?? 7,
         defaultHandlingRuleId: data.defaultHandlingRuleId || null,
         customData: (data.customData ?? {}) as Prisma.InputJsonValue,

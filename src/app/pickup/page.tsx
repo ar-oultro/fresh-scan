@@ -3,11 +3,11 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import {
+  AlertTriangle,
   ArchiveRestore,
   CalendarCheck2,
   CheckCircle2,
   Clock,
-  Loader2,
   MapPin,
   Package,
   RefreshCw,
@@ -17,10 +17,20 @@ import {
 import { FloorMapPreviewModal } from "@/components/map/FloorMapPreviewModal";
 import type { FloorMapDto } from "@/components/scan/types";
 import { useSettings } from "@/components/settings/SettingsContext";
-import { cn, daysUntilExpiry, formatDate, getExpiryBadge } from "@/lib/utils";
+import { FujiPageLoader } from "@/components/ui/FujiLoading";
+import {
+  calcAlertDateInfo,
+  cn,
+  daysUntilExpiry,
+  formatDate,
+  getExpiryBadge,
+  resolvePullDaysBefore,
+  type PullRuleItem,
+} from "@/lib/utils";
 
 interface PickupBatch {
   id: string;
+  mfgDate?: string | null;
   expDate: string;
   quantity: number;
   status?: string;
@@ -35,7 +45,14 @@ interface PickupProduct {
   name: string | null;
   imageData?: string | null;
   supplierName: string | null;
-  supplier: { id: string; name: string; alertDaysBefore: number; supportsReturn: boolean } | null;
+  supplier: {
+    id: string;
+    name: string;
+    pullDaysBefore?: number | null;
+    alertDaysBefore: number;
+    supportsReturn: boolean;
+  } | null;
+  pullDaysBefore?: number | null;
   alertDaysBefore: number;
   defaultHandlingRule: { id: string; name: string; color: string } | null;
   mapZoneId?: string | null;
@@ -48,6 +65,7 @@ interface UrgentEntry {
   batch: PickupBatch;
   daysLeft: number;
   effectiveAlertDays: number;
+  alertInfo: ReturnType<typeof calcAlertDateInfo>;
   zoneIds: string[];
 }
 
@@ -59,6 +77,7 @@ interface ZoneGroup {
 }
 
 type ViewMode = "BY_ZONE" | "BY_URGENCY";
+type UrgencyTab = "MUST_PULL" | "IN_ALERT" | "ALL";
 
 function getProductZoneIds(p: PickupProduct): string[] {
   const list = Array.isArray(p.mapZoneIds)
@@ -78,6 +97,7 @@ export default function PickupPage() {
   const [busyBatchId, setBusyBatchId] = useState<string | null>(null);
   const [handledCount, setHandledCount] = useState(0);
   const [viewMode, setViewMode] = useState<ViewMode>("BY_ZONE");
+  const [urgencyTab, setUrgencyTab] = useState<UrgencyTab>("ALL");
 
   const [zoomedImage, setZoomedImage] = useState<{ src: string; title: string } | null>(null);
   const [mapPreview, setMapPreview] = useState<{
@@ -119,6 +139,22 @@ export default function PickupPage() {
     return map;
   }, [blocks]);
 
+  const pullRules = useMemo(
+    () =>
+      Array.isArray(settings.extra?.pullRules)
+        ? (settings.extra.pullRules as PullRuleItem[])
+        : null,
+    [settings.extra]
+  );
+
+  const defaultPullDays = useMemo(
+    () =>
+      typeof settings.extra?.defaultPullDays === "number"
+        ? settings.extra.defaultPullDays
+        : 1,
+    [settings.extra]
+  );
+
   const urgentEntries = useMemo<UrgentEntry[]>(() => {
     const list: UrgentEntry[] = [];
     for (const p of products) {
@@ -129,25 +165,51 @@ export default function PickupPage() {
         if (b.status && b.status !== "ACTIVE") continue;
         if (b.quantity <= 0) continue;
         const daysLeft = daysUntilExpiry(b.expDate);
-        if (daysLeft <= effectiveAlertDays) {
+        const { days: pullDays } = resolvePullDaysBefore({
+          mfgDate: b.mfgDate,
+          expDate: b.expDate,
+          productPullDays: p.pullDaysBefore,
+          supplierPullDays: p.supplier?.pullDaysBefore,
+          pullRules,
+          defaultPullDays,
+        });
+        const alertInfo = calcAlertDateInfo(b.expDate, effectiveAlertDays, pullDays);
+        if (alertInfo.mustPullNow || alertInfo.daysToAlert <= 0) {
           list.push({
             product: p,
             batch: b,
             daysLeft,
             effectiveAlertDays,
+            alertInfo,
             zoneIds,
           });
         }
       }
     }
-    return list.sort((a, b) => a.daysLeft - b.daysLeft);
-  }, [products, settings.defaultAlertDays]);
+    return list.sort((a, b) => a.alertInfo.daysToPull - b.alertInfo.daysToPull);
+  }, [products, settings.defaultAlertDays, pullRules, defaultPullDays]);
+
+  const mustPullEntries = useMemo(
+    () => urgentEntries.filter((e) => e.alertInfo.mustPullNow),
+    [urgentEntries]
+  );
+
+  const inAlertEntries = useMemo(
+    () => urgentEntries.filter((e) => !e.alertInfo.mustPullNow && e.alertInfo.daysToAlert <= 0),
+    [urgentEntries]
+  );
+
+  const displayedEntries = useMemo(() => {
+    if (urgencyTab === "MUST_PULL") return mustPullEntries;
+    if (urgencyTab === "IN_ALERT") return inAlertEntries;
+    return urgentEntries;
+  }, [urgencyTab, mustPullEntries, inAlertEntries, urgentEntries]);
 
   const zoneGroups = useMemo<ZoneGroup[]>(() => {
     const groupsMap = new Map<string, ZoneGroup>();
     const unzonedKey = "__UNZONED__";
 
-    for (const entry of urgentEntries) {
+    for (const entry of displayedEntries) {
       const validZones = entry.zoneIds.filter((id) => blockMap.has(id));
       if (validZones.length === 0) {
         const cur = groupsMap.get(unzonedKey) ?? {
@@ -177,17 +239,17 @@ export default function PickupPage() {
     for (const b of blocks) {
       const g = groupsMap.get(b.id);
       if (g) {
-        g.entries.sort((a, c) => a.daysLeft - c.daysLeft);
+        g.entries.sort((a, c) => a.alertInfo.daysToPull - c.alertInfo.daysToPull);
         result.push(g);
       }
     }
     const unzoned = groupsMap.get(unzonedKey);
     if (unzoned) {
-      unzoned.entries.sort((a, c) => a.daysLeft - c.daysLeft);
+      unzoned.entries.sort((a, c) => a.alertInfo.daysToPull - c.alertInfo.daysToPull);
       result.push(unzoned);
     }
     return result;
-  }, [urgentEntries, blockMap, blocks]);
+  }, [displayedEntries, blockMap, blocks]);
 
   const handlePull = async (entry: UrgentEntry) => {
     setBusyBatchId(entry.batch.id);
@@ -241,8 +303,8 @@ export default function PickupPage() {
   const progressPct = totalSession > 0 ? Math.round((handledCount / totalSession) * 100) : 100;
 
   const renderEntryCard = (entry: UrgentEntry, currentZoneId?: string) => {
-    const { product, batch, daysLeft, effectiveAlertDays, zoneIds } = entry;
-    const badge = getExpiryBadge(daysLeft, effectiveAlertDays);
+    const { product, batch, daysLeft, effectiveAlertDays, alertInfo, zoneIds } = entry;
+    const badge = getExpiryBadge(daysLeft, effectiveAlertDays, alertInfo.pullDaysBefore);
     const rule = batch.handlingRule ?? product.defaultHandlingRule;
     const isBusy = busyBatchId === batch.id;
     const otherZones = zoneIds
@@ -255,7 +317,7 @@ export default function PickupPage() {
         key={`${currentZoneId ?? "flat"}-${batch.id}`}
         className="fuji-card p-4 space-y-3 border-l-4"
         style={{
-          borderLeftColor: daysLeft <= 0 ? "#DC2626" : "#F58220",
+          borderLeftColor: alertInfo.mustPullNow ? "#DC2626" : "#F58220",
         }}
       >
         <div className="flex items-start gap-3.5">
@@ -306,7 +368,7 @@ export default function PickupPage() {
               <span
                 className={cn(
                   "px-3 py-1 rounded-full text-xs font-extrabold shrink-0",
-                  daysLeft <= 0
+                  alertInfo.mustPullNow
                     ? "bg-red-600 text-white"
                     : "bg-orange-100 text-orange-800 border border-orange-300"
                 )}
@@ -315,15 +377,34 @@ export default function PickupPage() {
               </span>
             </div>
 
+            {/* Highlighted Pull Date + HSD */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 text-xs sm:text-sm">
+              <div
+                className={cn(
+                  "px-2.5 py-1.5 rounded-xl border font-bold flex items-center justify-between gap-2",
+                  alertInfo.mustPullNow
+                    ? "bg-red-50 border-red-300 text-red-700"
+                    : "bg-orange-50 border-orange-200 text-orange-900"
+                )}
+              >
+                <span>Ngày thu khỏi quầy:</span>
+                <strong className="font-black">{alertInfo.pullDateFormatted}</strong>
+              </div>
+              <div className="px-2.5 py-1.5 rounded-xl border border-[#E6D5C3] bg-[#FAF3E8] text-[#2A1A10] font-semibold flex items-center justify-between gap-2">
+                <span>HSD (trước {alertInfo.pullDaysBefore}d):</span>
+                <strong className="text-red-700 font-black">{formatDate(batch.expDate)}</strong>
+              </div>
+            </div>
+
             <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs sm:text-sm text-[#2A1A10]">
-              <span>
-                HSD: <strong className="text-red-700">{formatDate(batch.expDate)}</strong>
-              </span>
               <span>
                 SL tồn:{" "}
                 <strong className="text-base font-black text-[#DE6E12]">
                   {batch.quantity}
                 </strong>
+              </span>
+              <span className="text-[#6B5344]">
+                Báo date từ: <strong>{alertInfo.alertDateFormatted}</strong>
               </span>
               {(product.supplier?.name || product.supplierName) && (
                 <span className="text-[#6B5344]">
@@ -333,12 +414,16 @@ export default function PickupPage() {
             </div>
 
             <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
-              {rule && (
+              {rule ? (
                 <span
                   className="px-2.5 py-0.5 rounded-full text-xs font-bold text-white"
                   style={{ backgroundColor: rule.color }}
                 >
-                  {rule.name}
+                  Phương án: {rule.name}
+                </span>
+              ) : (
+                <span className="px-2.5 py-0.5 rounded-full text-xs font-semibold bg-[#FAF3E8] border border-[#E6D5C3] text-[#6B5344]">
+                  Chưa gán phương án
                 </span>
               )}
 
@@ -495,22 +580,140 @@ export default function PickupPage() {
             style={{ width: `${totalRemaining === 0 ? 100 : progressPct}%` }}
           />
         </div>
+
+        {/* Big Shift-Staff Filter Tabs */}
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 pt-1">
+          <button
+            type="button"
+            onClick={() => setUrgencyTab("MUST_PULL")}
+            className={cn(
+              "min-h-[52px] px-4 py-3 rounded-2xl border-2 text-left flex items-center justify-between gap-2 transition-all cursor-pointer",
+              urgencyTab === "MUST_PULL"
+                ? "bg-red-600 border-red-700 text-white shadow-md"
+                : "bg-red-50 border-red-200 text-red-800 hover:bg-red-100"
+            )}
+          >
+            <div className="flex items-center gap-2 min-w-0">
+              <AlertTriangle className="w-5 h-5 shrink-0" />
+              <div className="min-w-0">
+                <div className="text-xs sm:text-sm font-black leading-tight">
+                  Phải thu khỏi quầy hôm nay
+                </div>
+                <div
+                  className={cn(
+                    "text-[11px]",
+                    urgencyTab === "MUST_PULL" ? "text-red-100" : "text-red-600"
+                  )}
+                >
+                  Đến / quá ngày thu (khẩn cấp)
+                </div>
+              </div>
+            </div>
+            <span
+              className={cn(
+                "px-2.5 py-1 rounded-full text-xs font-black shrink-0",
+                urgencyTab === "MUST_PULL"
+                  ? "bg-white text-red-700"
+                  : "bg-red-600 text-white"
+              )}
+            >
+              {mustPullEntries.length}
+            </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setUrgencyTab("IN_ALERT")}
+            className={cn(
+              "min-h-[52px] px-4 py-3 rounded-2xl border-2 text-left flex items-center justify-between gap-2 transition-all cursor-pointer",
+              urgencyTab === "IN_ALERT"
+                ? "bg-[#F58220] border-[#DE6E12] text-white shadow-md"
+                : "bg-orange-50 border-orange-200 text-orange-900 hover:bg-orange-100"
+            )}
+          >
+            <div className="flex items-center gap-2 min-w-0">
+              <Clock className="w-5 h-5 shrink-0" />
+              <div className="min-w-0">
+                <div className="text-xs sm:text-sm font-black leading-tight">
+                  Đang trong hạn xử lý / báo date
+                </div>
+                <div
+                  className={cn(
+                    "text-[11px]",
+                    urgencyTab === "IN_ALERT" ? "text-orange-50" : "text-orange-700"
+                  )}
+                >
+                  Tính từ ngày thu hàng đổ về
+                </div>
+              </div>
+            </div>
+            <span
+              className={cn(
+                "px-2.5 py-1 rounded-full text-xs font-black shrink-0",
+                urgencyTab === "IN_ALERT"
+                  ? "bg-white text-[#DE6E12]"
+                  : "bg-[#F58220] text-white"
+              )}
+            >
+              {inAlertEntries.length}
+            </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setUrgencyTab("ALL")}
+            className={cn(
+              "min-h-[52px] px-4 py-3 rounded-2xl border-2 text-left flex items-center justify-between gap-2 transition-all cursor-pointer",
+              urgencyTab === "ALL"
+                ? "bg-[#3A261B] border-[#2C1D14] text-[#FDF6EC] shadow-md"
+                : "bg-[#FAF3E8] border-[#E6D5C3] text-[#2A1A10] hover:bg-[#EFE2D0]"
+            )}
+          >
+            <div className="flex items-center gap-2 min-w-0">
+              <CalendarCheck2 className="w-5 h-5 shrink-0" />
+              <div className="min-w-0">
+                <div className="text-xs sm:text-sm font-black leading-tight">
+                  Tất cả cần chú ý
+                </div>
+                <div
+                  className={cn(
+                    "text-[11px]",
+                    urgencyTab === "ALL" ? "text-[#E6D5C3]" : "text-[#6B5344]"
+                  )}
+                >
+                  Gộp cả 2 nhóm cần theo dõi
+                </div>
+              </div>
+            </div>
+            <span
+              className={cn(
+                "px-2.5 py-1 rounded-full text-xs font-black shrink-0",
+                urgencyTab === "ALL"
+                  ? "bg-[#F58220] text-white"
+                  : "bg-[#3A261B] text-[#FDF6EC]"
+              )}
+            >
+              {urgentEntries.length}
+            </span>
+          </button>
+        </div>
       </div>
 
       {/* Main Content */}
       {loading ? (
-        <div className="fuji-card p-10 text-center text-[#6B5344]">
-          <Loader2 className="w-7 h-7 animate-spin text-[#F58220] mx-auto mb-2" />
-          <div className="text-sm font-semibold">Đang kiểm tra các lô cần thu...</div>
-        </div>
-      ) : urgentEntries.length === 0 ? (
+        <FujiPageLoader message="Đang tải danh sách Cần thu hôm nay..." />
+      ) : displayedEntries.length === 0 ? (
         <div className="fuji-card p-10 text-center space-y-2">
           <CheckCircle2 className="w-12 h-12 text-[#4DA32F] mx-auto" />
           <div className="text-lg font-black text-[#2A1A10]">
-            Đã sạch hàng cận date cần thu hôm nay!
+            {urgencyTab === "MUST_PULL"
+              ? "Không có lô nào phải thu khỏi quầy hôm nay!"
+              : urgencyTab === "IN_ALERT"
+                ? "Không có lô nào đang trong hạn xử lý!"
+                : "Đã sạch hàng cận date cần thu hôm nay!"}
           </div>
           <p className="text-xs sm:text-sm text-[#6B5344]">
-            Tất cả lô đang bán đều còn trong ngưỡng an toàn.
+            Tất cả lô đang bán trong mục này đều đang ở trạng thái an toàn.
           </p>
         </div>
       ) : viewMode === "BY_ZONE" ? (
@@ -551,7 +754,7 @@ export default function PickupPage() {
         </div>
       ) : (
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
-          {urgentEntries.map((entry) => renderEntryCard(entry))}
+          {displayedEntries.map((entry) => renderEntryCard(entry))}
         </div>
       )}
 

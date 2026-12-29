@@ -3,6 +3,11 @@ import { Prisma } from "@prisma/client";
 import { z } from "zod";
 import { prisma } from "@/lib/prisma";
 
+const optionalNullablePullDays = z.preprocess(
+  (v) => (v === undefined ? undefined : v === null || v === "" ? null : v),
+  z.coerce.number().int().min(0).nullable().optional()
+);
+
 const updateProductSchema = z.object({
   barcode: z.string().trim().min(1).optional(),
   internalCode: z.string().optional().nullable(),
@@ -11,6 +16,7 @@ const updateProductSchema = z.object({
   mapZoneIds: z.array(z.string()).optional(),
   supplierId: z.string().optional().nullable(),
   supplierName: z.string().optional().nullable(),
+  pullDaysBefore: optionalNullablePullDays,
   alertDaysBefore: z.coerce.number().int().min(0).optional(),
   defaultHandlingRuleId: z.string().optional().nullable(),
   customData: z.record(z.string(), z.unknown()).optional(),
@@ -39,6 +45,7 @@ export async function PATCH(
       mapZoneIds,
       defaultHandlingRuleId,
       barcode,
+      pullDaysBefore,
       alertDaysBefore,
     } = parsed.data;
 
@@ -69,6 +76,7 @@ export async function PATCH(
               mapZoneId: cleanZones[0] ?? null,
             }
           : {}),
+        ...(pullDaysBefore !== undefined ? { pullDaysBefore } : {}),
         ...(alertDaysBefore !== undefined ? { alertDaysBefore } : {}),
         ...(defaultHandlingRuleId !== undefined
           ? { defaultHandlingRuleId: defaultHandlingRuleId || null }

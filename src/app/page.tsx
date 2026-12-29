@@ -27,6 +27,7 @@ import {
 } from "lucide-react";
 import { PushBellButton } from "@/components/notifications/PushBellButton";
 import { useSettings } from "@/components/settings/SettingsContext";
+import { FujiPageLoader } from "@/components/ui/FujiLoading";
 import { cn, formatDate, formatDateTime, getExpiryBadge } from "@/lib/utils";
 
 type DashboardRange = "today" | "7d" | "30d";
@@ -61,6 +62,10 @@ interface DashboardData {
     internalCode: string | null;
     expDate: string;
     daysLeft: number;
+    pullDate: string;
+    daysToPull: number;
+    pullDaysBefore: number;
+    alertDate: string;
     alertDaysBefore: number;
     quantity: number;
     ruleName: string;
@@ -329,7 +334,10 @@ export default function DashboardPage() {
           .map((id) => zoneMap.get(id)?.label ?? id)
           .join(", "),
         HSD: formatDate(b.expDate),
-        "Còn lại (ngày)": b.daysLeft,
+        "Ngày thu khỏi quầy": b.pullDate,
+        "Ngày bắt đầu xử lý": b.alertDate,
+        "Còn lại tới ngày thu": b.daysToPull,
+        "Còn lại HSD (ngày)": b.daysLeft,
         "Số lượng": b.quantity,
         "Phương án xử lý": b.ruleName,
       }))
@@ -498,6 +506,10 @@ export default function DashboardPage() {
         </div>
       )}
 
+      {loading ? (
+        <FujiPageLoader message="Đang tải tổng quan FujiMart..." />
+      ) : (
+      <>
       {/* 4 Large KPI Cards */}
       <section className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
         {/* KPI 1: Hết hạn / Cần thu ngay */}
@@ -537,7 +549,7 @@ export default function DashboardPage() {
           <div className="flex items-start justify-between gap-3">
             <div>
               <div className="text-xs font-bold uppercase tracking-wide text-[#DE6E12]">
-                Sắp cận date (7 ngày)
+                Sắp thu / Đang báo date
               </div>
               <div className="text-3xl font-black text-[#2A1A10] mt-1">
                 {loading && !data ? "—" : data?.summary.nearExpiryBatchesCount ?? 0}
@@ -548,7 +560,7 @@ export default function DashboardPage() {
             </div>
           </div>
           <div className="flex items-center justify-between text-xs pt-2 border-t border-[#E6D5C3]">
-            <span className="text-[#6B5344] font-medium">Lô ACTIVE trong 7 ngày tới</span>
+            <span className="text-[#6B5344] font-medium">Trong hạn xử lý hoặc ≤ 7d tới ngày thu</span>
             <span className="text-[#DE6E12] font-bold inline-flex items-center gap-1">
               Theo dõi HSD <ArrowRight className="w-3.5 h-3.5" />
             </span>
@@ -931,7 +943,7 @@ export default function DashboardPage() {
               </div>
             ) : (
               data.nearestBatches.map((b) => {
-                const badge = getExpiryBadge(b.daysLeft, b.alertDaysBefore);
+                const badge = getExpiryBadge(b.daysLeft, b.alertDaysBefore, b.pullDaysBefore);
                 return (
                   <div
                     key={b.id}
@@ -958,6 +970,22 @@ export default function DashboardPage() {
                         <div className="text-sm font-semibold text-[#6B5344] truncate">
                           {b.productName?.trim() || "Chưa đặt tên"}
                           {b.supplierName ? ` • ${b.supplierName}` : ""}
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-1.5 text-xs">
+                          <span
+                            className={cn(
+                              "px-2 py-0.5 rounded-md font-extrabold border",
+                              b.daysToPull <= 0
+                                ? "bg-red-50 text-red-700 border-red-200"
+                                : "bg-orange-50 text-orange-800 border-orange-200"
+                            )}
+                          >
+                            Thu khỏi quầy: {b.pullDate}
+                          </span>
+                          <span className="px-2 py-0.5 rounded-md bg-[#FAF3E8] border border-[#E6D5C3] text-[#6B5344] font-semibold">
+                            Báo date: {b.alertDate}
+                          </span>
                         </div>
 
                         {b.mapZoneIds.length > 0 && (
@@ -1213,6 +1241,8 @@ export default function DashboardPage() {
           </section>
         </div>
       </div>
+      </>
+      )}
     </div>
   );
 }

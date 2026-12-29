@@ -6,7 +6,6 @@ import {
   CheckSquare,
   Columns3,
   Download,
-  Loader2,
   MapPin,
   Package,
   Pencil,
@@ -29,7 +28,15 @@ import {
 } from "@/components/pending/PendingMetaModals";
 import type { FloorMapDto } from "@/components/scan/types";
 import { useSettings } from "@/components/settings/SettingsContext";
-import { calcAlertDateInfo, cn, formatDate, formatDateTime } from "@/lib/utils";
+import { FujiPageLoader } from "@/components/ui/FujiLoading";
+import {
+  calcAlertDateInfo,
+  cn,
+  formatDate,
+  formatDateTime,
+  resolvePullDaysBefore,
+  type PullRuleItem,
+} from "@/lib/utils";
 
 interface ProductOption {
   id: string;
@@ -41,7 +48,14 @@ interface ProductOption {
   mapZoneIds?: unknown;
   supplierId?: string | null;
   supplierName?: string | null;
-  supplier?: { id: string; name: string; supportsReturn: boolean; alertDaysBefore: number } | null;
+  supplier?: {
+    id: string;
+    name: string;
+    supportsReturn: boolean;
+    pullDaysBefore?: number | null;
+    alertDaysBefore: number;
+  } | null;
+  pullDaysBefore?: number | null;
   alertDaysBefore: number;
   defaultHandlingRuleId: string | null;
 }
@@ -52,6 +66,7 @@ interface CustomFieldItem {
   label: string;
   fieldType: string;
   options?: unknown;
+  isSystem?: boolean;
   showOnScan: boolean;
   showInTable: boolean;
 }
@@ -74,11 +89,13 @@ interface PendingItem {
     imageData?: string | null;
     mapZoneId?: string | null;
     mapZoneIds?: unknown;
+    pullDaysBefore?: number | null;
     alertDaysBefore: number;
     supplier: {
       id?: string;
       name: string;
       supportsReturn: boolean;
+      pullDaysBefore?: number | null;
       alertDaysBefore: number;
     } | null;
   };
@@ -262,9 +279,50 @@ export default function PendingPage() {
     );
   };
 
-  const visibleFields = useMemo(
-    () => fields.filter((f) => f.showInTable),
+  const extraFields = useMemo(
+    () => fields.filter((f) => !f.isSystem),
     [fields]
+  );
+
+  const visibleFields = useMemo(
+    () => extraFields.filter((f) => f.showInTable),
+    [extraFields]
+  );
+
+  const pullRules = useMemo(
+    () =>
+      Array.isArray(settings.extra?.pullRules)
+        ? (settings.extra.pullRules as PullRuleItem[])
+        : null,
+    [settings.extra]
+  );
+
+  const defaultPullDays = useMemo(
+    () =>
+      typeof settings.extra?.defaultPullDays === "number"
+        ? settings.extra.defaultPullDays
+        : 1,
+    [settings.extra]
+  );
+
+  const getItemAlertInfo = useCallback(
+    (item: PendingItem) => {
+      const fullProd = productMap.get(item.productId);
+      const alertDays =
+        item.product.supplier?.alertDaysBefore ??
+        item.product.alertDaysBefore ??
+        settings.defaultAlertDays;
+      const { days: pullDays } = resolvePullDaysBefore({
+        expDate: item.expDate,
+        productPullDays: item.product.pullDaysBefore ?? fullProd?.pullDaysBefore,
+        supplierPullDays:
+          item.product.supplier?.pullDaysBefore ?? fullProd?.supplier?.pullDaysBefore,
+        pullRules,
+        defaultPullDays,
+      });
+      return calcAlertDateInfo(item.expDate, alertDays, pullDays);
+    },
+    [productMap, settings.defaultAlertDays, pullRules, defaultPullDays]
   );
 
   const handleSave = async (e: React.FormEvent) => {
@@ -294,7 +352,7 @@ export default function PendingPage() {
   const handleEdit = (item: PendingItem) => {
     setEditingId(item.id);
     const customStrings: Record<string, string> = {};
-    for (const f of fields) customStrings[f.key] = String(item.customData?.[f.key] ?? "");
+    for (const f of extraFields) customStrings[f.key] = String(item.customData?.[f.key] ?? "");
     setForm({
       productId: item.productId,
       handlingRuleId: item.handlingRuleId ?? "",
@@ -384,11 +442,7 @@ export default function PendingPage() {
         fullProd?.supplier?.name ??
         fullProd?.supplierName ??
         "";
-      const alertDays =
-        item.product.supplier?.alertDaysBefore ??
-        item.product.alertDaysBefore ??
-        settings.defaultAlertDays;
-      const alertInfo = calcAlertDateInfo(item.expDate, alertDays);
+      const alertInfo = getItemAlertInfo(item);
       const zoneLabels = normalizeZoneIds(
         item.product.mapZoneIds ?? fullProd?.mapZoneIds,
         item.product.mapZoneId ?? fullProd?.mapZoneId
@@ -402,6 +456,7 @@ export default function PendingPage() {
         "Nhà cung cấp": supName,
         "Vị trí Sơ đồ 2D": zoneLabels,
         "HSD": formatDate(item.expDate),
+        "Ngày thu khỏi quầy": alertInfo.pullDateFormatted,
         "Ngày báo date": alertInfo.alertDateFormatted,
         "SL thu": item.quantity,
         "Phương án": item.handlingRule?.name ?? "",
@@ -409,7 +464,7 @@ export default function PendingPage() {
         "Ghi chú": item.note ?? "",
         "Thu lúc": formatDateTime(item.pulledAt),
       };
-      for (const f of fields) base[f.label] = item.customData?.[f.key] ?? "";
+      for (const f of extraFields) base[f.label] = item.customData?.[f.key] ?? "";
       return base;
     });
 
@@ -627,7 +682,7 @@ export default function PendingPage() {
               className="fuji-input sm:col-span-3"
             />
 
-            {fields.map((f) => (
+            {extraFields.map((f) => (
               <input
                 key={f.id}
                 type={f.fieldType === "NUMBER" ? "number" : f.fieldType === "DATE" ? "date" : "text"}
@@ -659,6 +714,9 @@ export default function PendingPage() {
       )}
 
       {/* Data Table */}
+      {loading ? (
+        <FujiPageLoader message="Đang tải hàng chờ xử lý..." />
+      ) : (
       <div className="fuji-card overflow-hidden">
         <div className="overflow-x-auto">
           <table className="w-full text-sm text-left">
@@ -679,7 +737,7 @@ export default function PendingPage() {
                 </th>
                 <th className="px-4 py-3.5">Vị trí 2D</th>
                 <th className="px-4 py-3.5">HSD</th>
-                <th className="px-4 py-3.5">Ngày báo date</th>
+                <th className="px-4 py-3.5">Ngày thu / Báo date</th>
                 <th className="px-4 py-3.5">SL thu</th>
                 <th className="px-4 py-3.5">Nhà cung cấp</th>
                 <th className="px-4 py-3.5">Phương án</th>
@@ -695,16 +753,7 @@ export default function PendingPage() {
               </tr>
             </thead>
             <tbody className="divide-y divide-[#EFE2D0]">
-              {loading ? (
-                <tr>
-                  <td colSpan={13 + visibleFields.length} className="px-4 py-12 text-center text-[#6B5344]">
-                    <div className="inline-flex items-center gap-2">
-                      <Loader2 className="w-5 h-5 animate-spin text-[#F58220]" />
-                      <span>Đang tải hàng chờ xử lý...</span>
-                    </div>
-                  </td>
-                </tr>
-              ) : filteredItems.length === 0 ? (
+              {filteredItems.length === 0 ? (
                 <tr>
                   <td colSpan={13 + visibleFields.length} className="px-4 py-12 text-center text-[#6B5344]">
                     Chưa có hàng chờ xử lý nào phù hợp.
@@ -724,11 +773,7 @@ export default function PendingPage() {
                     fullProd?.supplierName ??
                     "—";
                   const stObj = getStatusObj(item.status);
-                  const alertDays =
-                    item.product.supplier?.alertDaysBefore ??
-                    item.product.alertDaysBefore ??
-                    settings.defaultAlertDays;
-                  const alertInfo = calcAlertDateInfo(item.expDate, alertDays);
+                  const alertInfo = getItemAlertInfo(item);
                   const isSelected = activeSelectedIds.includes(item.id);
 
                   return (
@@ -819,8 +864,13 @@ export default function PendingPage() {
                         {formatDate(item.expDate)}
                       </td>
 
-                      <td className="px-4 py-3 text-xs font-bold text-amber-800">
-                        {alertInfo.alertDateFormatted}
+                      <td className="px-4 py-3 text-xs space-y-0.5">
+                        <div className="font-extrabold text-red-700">
+                          Thu: {alertInfo.pullDateFormatted}
+                        </div>
+                        <div className="font-semibold text-amber-800">
+                          Báo: {alertInfo.alertDateFormatted}
+                        </div>
                       </td>
 
                       <td className="px-4 py-3 font-black text-base text-[#DE6E12]">
@@ -906,6 +956,7 @@ export default function PendingPage() {
           </table>
         </div>
       </div>
+      )}
 
       {/* Floating Bulk Status Change Bar */}
       {activeSelectedIds.length > 0 && (

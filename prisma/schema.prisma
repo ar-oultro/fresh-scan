@@ -29,7 +29,8 @@ model Supplier {
   name            String
   phone           String?
   supportsReturn  Boolean   @default(true) // Có hỗ trợ hàng không?
-  alertDaysBefore Int       @default(7)    // Báo date trước bao nhiêu ngày?
+  pullDaysBefore  Int       @default(1)    // Thu hàng khỏi quầy trước HSD bao nhiêu ngày?
+  alertDaysBefore Int       @default(7)    // Báo date trước NGÀY THU HÀNG bao nhiêu ngày?
   note            String?
   customData      Json      @default("{}")
   createdAt       DateTime  @default(now())
@@ -77,7 +78,8 @@ model Product {
   supplierName          String?
   supplierId            String?
   supplier              Supplier?     @relation(fields: [supplierId], references: [id], onDelete: SetNull)
-  alertDaysBefore       Int           @default(7)
+  pullDaysBefore        Int?          // Thu hàng trước HSD (1 ngày <29d, 2 ngày 30-45d, ...)
+  alertDaysBefore       Int           @default(7) // Báo date trước NGÀY THU HÀNG
   defaultHandlingRuleId String?
   defaultHandlingRule   HandlingRule? @relation(fields: [defaultHandlingRuleId], references: [id], onDelete: SetNull)
   mapZoneId             String?

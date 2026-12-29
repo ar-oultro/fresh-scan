@@ -33,6 +33,7 @@ import {
   Type,
   X,
 } from "lucide-react";
+import { FujiPageLoader } from "@/components/ui/FujiLoading";
 import { cn, formatDateTime } from "@/lib/utils";
 
 type FieldScope =
@@ -873,9 +874,7 @@ export default function AdminCenterPage() {
 
           {/* Columns List */}
           {loadingFields ? (
-            <div className="py-12 text-center text-sm text-slate-500">
-              Đang tải cấu trúc cột...
-            </div>
+            <FujiPageLoader message="Đang tải cấu trúc cột..." compact />
           ) : fields.length === 0 ? (
             <div className="py-12 text-center text-sm text-slate-500">
               Chưa có cột nào trong bảng này.
@@ -1138,9 +1137,7 @@ export default function AdminCenterPage() {
           </div>
 
           {loadingLogs ? (
-            <div className="py-12 text-center text-sm text-slate-500">
-              Đang tải nhật ký thao tác...
-            </div>
+            <FujiPageLoader message="Đang tải nhật ký thao tác..." compact />
           ) : filteredLogs.length === 0 ? (
             <div className="py-12 text-center text-sm text-slate-500">
               Chưa có bản ghi nhật ký nào phù hợp.

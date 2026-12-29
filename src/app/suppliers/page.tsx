@@ -26,6 +26,8 @@ import {
 } from "@/components/import/SmartPasteModal";
 import type { CustomFieldDto } from "@/components/scan/types";
 import { useUndoToast } from "@/components/settings/SettingsContext";
+import { FujiPageLoader } from "@/components/ui/FujiLoading";
+import { PULL_PRESET_OPTIONS } from "@/lib/utils";
 
 interface Supplier {
   id: string;
@@ -33,6 +35,7 @@ interface Supplier {
   name: string;
   phone: string | null;
   supportsReturn: boolean;
+  pullDaysBefore?: number;
   alertDaysBefore: number;
   note: string | null;
   customData: Record<string, unknown>;
@@ -44,6 +47,7 @@ interface SupplierFormState {
   name: string;
   phone: string;
   supportsReturn: boolean;
+  pullDaysBefore: number;
   alertDaysBefore: number;
   note: string;
   customData: Record<string, unknown>;
@@ -54,6 +58,7 @@ const EMPTY_FORM: SupplierFormState = {
   name: "",
   phone: "",
   supportsReturn: true,
+  pullDaysBefore: 1,
   alertDaysBefore: 7,
   note: "",
   customData: {},
@@ -115,7 +120,8 @@ export default function SuppliersPage() {
       { key: "name", label: "Tên Nhà cung cấp", required: true },
       { key: "phone", label: "Số điện thoại" },
       { key: "supportsReturn", label: "Hỗ trợ đổi trả (Có/Không)" },
-      { key: "alertDaysBefore", label: "Báo date trước (ngày)" },
+      { key: "pullDaysBefore", label: "Thu hàng trước HSD (ngày)" },
+      { key: "alertDaysBefore", label: "Báo date trước Ngày thu (ngày)" },
       { key: "note", label: "Ghi chú chính sách" },
     ];
     for (const f of extraFields) {
@@ -143,6 +149,7 @@ export default function SuppliersPage() {
           name: form.name.trim(),
           phone: form.phone.trim() || null,
           supportsReturn: form.supportsReturn,
+          pullDaysBefore: form.pullDaysBefore,
           alertDaysBefore: form.alertDaysBefore,
           note: form.note.trim() || null,
           customData: form.customData,
@@ -179,6 +186,7 @@ export default function SuppliersPage() {
       name: s.name,
       phone: s.phone ?? "",
       supportsReturn: s.supportsReturn,
+      pullDaysBefore: s.pullDaysBefore ?? 1,
       alertDaysBefore: s.alertDaysBefore,
       note: s.note ?? "",
       customData: customVals,
@@ -206,7 +214,8 @@ export default function SuppliersPage() {
         "Mã NCC": s.code ?? "",
         "Tên NCC": s.name,
         "Hỗ trợ đổi trả": s.supportsReturn ? "Có hỗ trợ" : "Không hỗ trợ",
-        "Báo date trước (ngày)": s.alertDaysBefore,
+        "Thu trước HSD mặc định (ngày)": s.pullDaysBefore ?? 1,
+        "Báo date trước Ngày thu (ngày)": s.alertDaysBefore,
         "Số SP liên kết": s._count?.products ?? 0,
         "SĐT": s.phone ?? "",
         "Ghi chú": (s.note ?? "").replace(/<[^>]+>/g, " ").trim(),
@@ -396,9 +405,37 @@ export default function SuppliersPage() {
               </select>
             </label>
 
-            <div className="space-y-1 sm:col-span-2">
+            <div className="space-y-1.5">
               <span className="text-xs font-bold text-[#2A1A10] uppercase block">
-                Báo date trước (ngày) *
+                Thu hàng trước HSD mặc định (ngày) *
+              </span>
+              <NumberStepper
+                value={form.pullDaysBefore}
+                min={0}
+                onChange={(n) => setForm({ ...form, pullDaysBefore: n })}
+              />
+              <div className="flex flex-wrap gap-1.5 pt-0.5">
+                {PULL_PRESET_OPTIONS.map((opt) => (
+                  <button
+                    key={opt.days}
+                    type="button"
+                    onClick={() => setForm({ ...form, pullDaysBefore: opt.days })}
+                    className={`px-2.5 py-1 rounded-lg text-[11px] font-bold border cursor-pointer ${
+                      form.pullDaysBefore === opt.days
+                        ? "bg-[#F58220] border-[#DE6E12] text-white"
+                        : "bg-[#FAF3E8] border-[#E6D5C3] text-[#2A1A10]"
+                    }`}
+                    title={opt.hint}
+                  >
+                    {opt.shortLabel}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="space-y-1">
+              <span className="text-xs font-bold text-[#2A1A10] uppercase block">
+                Báo date trước Ngày thu (ngày) *
               </span>
               <NumberStepper
                 value={form.alertDaysBefore}
@@ -471,6 +508,10 @@ export default function SuppliersPage() {
       </div>
 
       {/* Desktop Table */}
+      {loading ? (
+        <FujiPageLoader message="Đang tải danh sách nhà cung cấp..." />
+      ) : (
+      <>
       <div className="hidden md:block fuji-card overflow-x-auto">
         <table className="w-full text-sm text-left">
           <thead className="bg-[#FAF3E8] border-b border-[#E6D5C3] text-xs text-[#6B5344] uppercase font-bold">
@@ -480,7 +521,8 @@ export default function SuppliersPage() {
               </th>
               <th className="px-4 py-3">Tên Nhà cung cấp</th>
               <th className="px-4 py-3">Hỗ trợ đổi trả</th>
-              <th className="px-4 py-3">Báo date trước</th>
+              <th className="px-4 py-3">Thu trước HSD</th>
+              <th className="px-4 py-3">Báo date trước ngày thu</th>
               <th className="px-4 py-3">Số SP</th>
               <th className="px-4 py-3">SĐT</th>
               <th className="px-4 py-3">Ghi chú</th>
@@ -493,19 +535,10 @@ export default function SuppliersPage() {
             </tr>
           </thead>
           <tbody className="divide-y divide-[#F0E4D6]">
-            {loading ? (
+            {items.length === 0 ? (
               <tr>
                 <td
-                  colSpan={8 + visibleExtraTableFields.length}
-                  className="px-4 py-10 text-center text-[#6B5344]"
-                >
-                  Đang tải danh sách nhà cung cấp...
-                </td>
-              </tr>
-            ) : items.length === 0 ? (
-              <tr>
-                <td
-                  colSpan={8 + visibleExtraTableFields.length}
+                  colSpan={9 + visibleExtraTableFields.length}
                   className="px-4 py-10 text-center text-[#6B5344]"
                 >
                   Chưa có nhà cung cấp nào. Bấm{" "}
@@ -540,6 +573,9 @@ export default function SuppliersPage() {
                     >
                       {s.supportsReturn ? "Có hỗ trợ" : "Không hỗ trợ"}
                     </span>
+                  </td>
+                  <td className="px-4 py-3 font-bold text-red-700">
+                    -{s.pullDaysBefore ?? 1} ngày
                   </td>
                   <td className="px-4 py-3 font-bold text-[#B45309]">
                     Trước {s.alertDaysBefore} ngày
@@ -603,11 +639,7 @@ export default function SuppliersPage() {
 
       {/* Mobile Touch Cards */}
       <div className="md:hidden space-y-3">
-        {loading ? (
-          <div className="fuji-card p-6 text-center text-sm text-[#6B5344]">
-            Đang tải danh sách nhà cung cấp...
-          </div>
-        ) : items.length === 0 ? (
+        {items.length === 0 ? (
           <div className="fuji-card p-6 text-center text-sm text-[#6B5344]">
             Chưa có nhà cung cấp nào. Bấm <strong>Dán / Nhập Excel</strong> hoặc{" "}
             <strong>+ Thêm NCC</strong>.
@@ -642,8 +674,11 @@ export default function SuppliersPage() {
               </div>
 
               <div className="flex flex-wrap gap-2 text-xs font-bold">
+                <span className="px-2.5 py-1 rounded-full bg-red-50 border border-red-200 text-red-700">
+                  Thu trước HSD {s.pullDaysBefore ?? 1} ngày
+                </span>
                 <span className="px-2.5 py-1 rounded-full bg-amber-100 text-amber-800">
-                  Báo trước {s.alertDaysBefore} ngày
+                  Báo trước ngày thu {s.alertDaysBefore} ngày
                 </span>
                 <span className="px-2.5 py-1 rounded-full bg-[#FAF3E8] border border-[#E6D5C3] text-[#2A1A10]">
                   {s._count?.products ?? 0} sản phẩm
@@ -713,6 +748,8 @@ export default function SuppliersPage() {
           ))
         )}
       </div>
+      </>
+      )}
 
       {showPasteModal && (
         <SmartPasteModal

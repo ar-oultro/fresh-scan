@@ -4,8 +4,11 @@ import { useRef, useState } from "react";
 import {
   AlertTriangle,
   ArchiveRestore,
+  CalendarClock,
   Camera,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   GitMerge,
   MapPin,
   Plus,
@@ -20,11 +23,13 @@ import { compressToWebp } from "@/lib/image-webp";
 import { enqueueOfflineAction } from "@/lib/offline-store";
 import {
   calcAlertDateInfo,
+  calcPullDateInfo,
   cn,
   daysUntilExpiry,
   formatDate,
   formatDateTime,
   getExpiryBadge,
+  resolvePullDaysBefore,
 } from "@/lib/utils";
 import type {
   BatchDto,
@@ -77,6 +82,7 @@ export function ProductScanCard({
   const [expDate, setExpDate] = useState("");
   const [qty, setQty] = useState(1);
   const [ruleId, setRuleId] = useState(product.defaultHandlingRuleId ?? "");
+  const [showBatchExtra, setShowBatchExtra] = useState(false);
   const [mergePromptBatch, setMergePromptBatch] = useState<BatchDto | null>(null);
 
   // Image + 2D Map modals
@@ -271,8 +277,19 @@ export function ProductScanCard({
   const mapBlocks = floorMap?.blocks ?? [];
   const zoneIds = getNormalizedZoneIds(product);
   const displayImage = imageSrc ?? product.imageData ?? null;
-  const visibleCustomFields = customFields.filter((cf) => cf.showOnScan);
+  const visibleCustomFields = customFields.filter(
+    (cf) => cf.showOnScan && !cf.isSystem
+  );
   const stepperSize = coldRoomMode ? "large" : "normal";
+  const addBatchPullResolved = resolvePullDaysBefore({
+    mfgDate: mfgDate || null,
+    expDate: expDate || null,
+    productPullDays: product.pullDaysBefore,
+    supplierPullDays: product.supplier?.pullDaysBefore,
+  });
+  const addBatchPullPreview = expDate
+    ? calcPullDateInfo(expDate, addBatchPullResolved.days)
+    : null;
 
   return (
     <div className="space-y-4">
@@ -357,7 +374,13 @@ export function ProductScanCard({
                 <strong className="text-slate-700">{product.internalCode || "—"}</strong>
               </span>
               <span>
-                Báo date trước:{" "}
+                Thu trước HSD:{" "}
+                <strong className="text-orange-700">
+                  {product.pullDaysBefore ?? product.supplier?.pullDaysBefore ?? 1} ngày
+                </strong>
+              </span>
+              <span>
+                Báo date trước thu:{" "}
                 <strong className="text-slate-700">{effectiveAlertDays} ngày</strong>
               </span>
               <span>
@@ -475,7 +498,7 @@ export function ProductScanCard({
           ))}
         </div>
 
-        {/* Inline Add Batch Form with MFG Duration Auto-Calculator & Stepper */}
+        {/* Inline Add Batch Form — HSD + Số lượng lên đầu cho thao tác siêu nhanh */}
         {showAddBatch && (
           <form
             onSubmit={handleAddBatchSubmit}
@@ -483,69 +506,28 @@ export function ProductScanCard({
           >
             <div className="font-bold text-sm text-orange-950">Nhập thêm lô mới</div>
 
-            {/* MFG + Duration -> Auto-calc EXP */}
-            <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
+            {/* HSD + Số lượng lên trước */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <label className="block space-y-1">
-                <span className="text-xs font-medium text-slate-700">NSX</span>
-                <input
-                  type="date"
-                  value={mfgDate}
-                  onChange={(e) => {
-                    const nextMfg = e.target.value;
-                    setMfgDate(nextMfg);
-                    syncExpFromMfg(nextMfg, durationAmount, durationUnit);
-                  }}
-                  className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-sm"
-                />
-              </label>
-
-              <div className="space-y-1">
-                <span className="text-xs font-medium text-slate-700">
-                  Thời hạn từ NSX
+                <span className="text-xs font-extrabold uppercase text-orange-900">
+                  HSD *
                 </span>
-                <NumberStepper
-                  value={durationAmount}
-                  min={0}
-                  size={stepperSize}
-                  onChange={(n) => {
-                    setDurationAmount(n);
-                    syncExpFromMfg(mfgDate, n, durationUnit);
-                  }}
-                />
-              </div>
-
-              <label className="block space-y-1">
-                <span className="text-xs font-medium text-slate-700">Đơn vị</span>
-                <select
-                  value={durationUnit}
-                  onChange={(e) => {
-                    const nextUnit = e.target.value as "days" | "months" | "years";
-                    setDurationUnit(nextUnit);
-                    syncExpFromMfg(mfgDate, durationAmount, nextUnit);
-                  }}
-                  className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-sm h-12"
-                >
-                  <option value="days">Ngày</option>
-                  <option value="months">Tháng</option>
-                  <option value="years">Năm</option>
-                </select>
-              </label>
-
-              <label className="block space-y-1">
-                <span className="text-xs font-bold text-orange-900">HSD *</span>
                 <input
                   required
                   type="date"
                   value={expDate}
                   onChange={(e) => setExpDate(e.target.value)}
-                  className="w-full rounded-xl border-2 border-orange-300 bg-white px-3 py-2.5 text-sm font-semibold"
+                  className={cn(
+                    "w-full rounded-xl border-2 border-orange-300 bg-white px-3 text-base font-bold text-slate-900",
+                    coldRoomMode ? "py-3.5" : "py-2.5"
+                  )}
                 />
               </label>
-            </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div className="space-y-1">
-                <span className="text-xs font-medium text-slate-700">Số lượng *</span>
+                <span className="text-xs font-extrabold uppercase text-slate-800 block">
+                  Số lượng *
+                </span>
                 <NumberStepper
                   value={qty}
                   min={1}
@@ -553,22 +535,113 @@ export function ProductScanCard({
                   onChange={setQty}
                 />
               </div>
+            </div>
 
-              <label className="block space-y-1">
-                <span className="text-xs font-medium text-slate-700">Phương án xử lý</span>
-                <select
-                  value={ruleId}
-                  onChange={(e) => setRuleId(e.target.value)}
-                  className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-sm h-12"
-                >
-                  <option value="">Theo mặc định SP</option>
-                  {handlingRules.map((r) => (
-                    <option key={r.id} value={r.id}>
-                      {r.name}
-                    </option>
-                  ))}
-                </select>
-              </label>
+            {addBatchPullPreview && (
+              <div
+                className={cn(
+                  "flex items-center gap-2 px-3 py-2 rounded-xl border text-xs font-bold",
+                  addBatchPullPreview.mustPullNow
+                    ? "bg-red-50 border-red-300 text-red-700"
+                    : "bg-white border-orange-300 text-orange-800"
+                )}
+              >
+                <CalendarClock className="w-4 h-4 shrink-0" />
+                <span>
+                  Ngày thu khỏi quầy: {addBatchPullPreview.pullDateFormatted} (-
+                  {addBatchPullResolved.days} ngày)
+                </span>
+              </div>
+            )}
+
+            {/* NSX + tự tính HSD & Phương án xử lý thu gọn bên dưới */}
+            <div className="pt-1">
+              <button
+                type="button"
+                onClick={() => setShowBatchExtra((v) => !v)}
+                className="inline-flex items-center gap-1.5 text-xs font-semibold text-orange-900 hover:underline"
+              >
+                <span>
+                  {showBatchExtra
+                    ? "Ẩn NSX & Phương án xử lý"
+                    : "Mở rộng: Tính từ NSX & chọn Phương án xử lý"}
+                </span>
+                {showBatchExtra ? (
+                  <ChevronUp className="w-3.5 h-3.5" />
+                ) : (
+                  <ChevronDown className="w-3.5 h-3.5" />
+                )}
+              </button>
+
+              {showBatchExtra && (
+                <div className="mt-2.5 space-y-3 p-3 rounded-xl bg-white/80 border border-orange-200/80">
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                    <label className="block space-y-1">
+                      <span className="text-xs font-medium text-slate-700">NSX</span>
+                      <input
+                        type="date"
+                        value={mfgDate}
+                        onChange={(e) => {
+                          const nextMfg = e.target.value;
+                          setMfgDate(nextMfg);
+                          syncExpFromMfg(nextMfg, durationAmount, durationUnit);
+                        }}
+                        className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-sm"
+                      />
+                    </label>
+
+                    <div className="space-y-1">
+                      <span className="text-xs font-medium text-slate-700">
+                        Thời hạn từ NSX
+                      </span>
+                      <NumberStepper
+                        value={durationAmount}
+                        min={0}
+                        size={stepperSize}
+                        onChange={(n) => {
+                          setDurationAmount(n);
+                          syncExpFromMfg(mfgDate, n, durationUnit);
+                        }}
+                      />
+                    </div>
+
+                    <label className="block space-y-1">
+                      <span className="text-xs font-medium text-slate-700">Đơn vị</span>
+                      <select
+                        value={durationUnit}
+                        onChange={(e) => {
+                          const nextUnit = e.target.value as "days" | "months" | "years";
+                          setDurationUnit(nextUnit);
+                          syncExpFromMfg(mfgDate, durationAmount, nextUnit);
+                        }}
+                        className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-sm h-12"
+                      >
+                        <option value="days">Ngày</option>
+                        <option value="months">Tháng</option>
+                        <option value="years">Năm</option>
+                      </select>
+                    </label>
+                  </div>
+
+                  <label className="block space-y-1">
+                    <span className="text-xs font-medium text-slate-700">
+                      Phương án xử lý
+                    </span>
+                    <select
+                      value={ruleId}
+                      onChange={(e) => setRuleId(e.target.value)}
+                      className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-sm h-12"
+                    >
+                      <option value="">Theo mặc định SP</option>
+                      {handlingRules.map((r) => (
+                        <option key={r.id} value={r.id}>
+                          {r.name}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                </div>
+              )}
             </div>
 
             {/* Duplicate EXP Prompt */}
@@ -642,8 +715,19 @@ export function ProductScanCard({
         ) : (
           product.batches.map((batch, index) => {
             const daysLeft = daysUntilExpiry(batch.expDate);
-            const badge = getExpiryBadge(daysLeft, effectiveAlertDays);
-            const alertInfo = calcAlertDateInfo(batch.expDate, effectiveAlertDays);
+            const pullResolved = resolvePullDaysBefore({
+              mfgDate: batch.mfgDate,
+              expDate: batch.expDate,
+              productPullDays: product.pullDaysBefore,
+              supplierPullDays: product.supplier?.pullDaysBefore,
+            });
+            const pullDays = pullResolved.days;
+            const badge = getExpiryBadge(daysLeft, effectiveAlertDays, pullDays);
+            const alertInfo = calcAlertDateInfo(
+              batch.expDate,
+              effectiveAlertDays,
+              pullDays
+            );
             const isFefoTop = index === 0;
             const rule = batch.handlingRule ?? product.defaultHandlingRule;
 
@@ -664,20 +748,40 @@ export function ProductScanCard({
                   </div>
                 )}
 
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div>
+                <div className="flex flex-wrap items-start justify-between gap-2">
+                  <div className="space-y-1">
                     <div className="text-lg font-bold text-slate-900">
                       HSD: {formatDate(batch.expDate)}
                     </div>
+
                     <div
                       className={cn(
-                        "text-xs font-semibold mt-0.5",
+                        "inline-flex flex-wrap items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-extrabold border",
+                        alertInfo.mustPullNow
+                          ? "bg-red-50 border-red-300 text-red-700"
+                          : "bg-orange-50 border-orange-300 text-orange-800"
+                      )}
+                    >
+                      <span>
+                        Ngày thu khỏi quầy: {alertInfo.pullDateFormatted} (-
+                        {pullDays} ngày)
+                      </span>
+                      <span>• {alertInfo.pullStatusText}</span>
+                    </div>
+
+                    <div
+                      className={cn(
+                        "text-xs font-semibold",
                         alertInfo.urgent ? "text-red-600" : "text-sky-700"
                       )}
                     >
-                      Ngày cần báo date: {alertInfo.alertDateFormatted} ({alertInfo.statusText})
+                      Ngày bắt đầu xử lý / báo date: {alertInfo.alertDateFormatted}{" "}
+                      <span className="text-slate-500 font-normal">
+                        (tính từ ngày thu hàng đổ về • {alertInfo.statusText})
+                      </span>
                     </div>
-                    <div className="text-xs text-slate-500 flex flex-wrap gap-3 mt-0.5">
+
+                    <div className="text-xs text-slate-500 flex flex-wrap gap-3 pt-0.5">
                       <span>NSX: {formatDate(batch.mfgDate)}</span>
                       <span>
                         SL: <strong className="text-slate-900 text-sm">{batch.quantity}</strong>

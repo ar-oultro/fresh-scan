@@ -8,6 +8,7 @@ const updateSchema = z.object({
   name: z.string().trim().min(1, "Tên NCC không được để trống").optional(),
   phone: z.string().optional().nullable(),
   supportsReturn: z.boolean().optional(),
+  pullDaysBefore: z.coerce.number().int().min(0).optional(),
   alertDaysBefore: z.coerce.number().int().min(0).optional(),
   note: z.string().optional().nullable(),
   customData: z.record(z.string(), z.unknown()).optional(),

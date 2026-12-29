@@ -8,7 +8,6 @@ import {
   Columns3,
   Download,
   Filter,
-  Loader2,
   MapPin,
   Package,
   Pencil,
@@ -24,6 +23,7 @@ import { DynamicFieldDisplay } from "@/components/fields/DynamicFieldDisplay";
 import { FloorMapPreviewModal } from "@/components/map/FloorMapPreviewModal";
 import type { FloorMapDto } from "@/components/scan/types";
 import { useSettings } from "@/components/settings/SettingsContext";
+import { FujiPageLoader } from "@/components/ui/FujiLoading";
 import {
   calcAlertDateInfo,
   cn,
@@ -31,12 +31,15 @@ import {
   formatDate,
   formatDateTime,
   getExpiryBadge,
+  resolvePullDaysBefore,
+  type PullRuleItem,
 } from "@/lib/utils";
 
 interface SupplierRef {
   id: string;
   name: string;
   supportsReturn: boolean;
+  pullDaysBefore?: number | null;
   alertDaysBefore: number;
 }
 
@@ -46,6 +49,7 @@ interface CustomFieldItem {
   label: string;
   fieldType: string;
   options?: unknown;
+  isSystem?: boolean;
   showOnScan: boolean;
   showInTable: boolean;
 }
@@ -69,6 +73,7 @@ interface ProductRow {
   supplierId: string | null;
   supplierName: string | null;
   supplier: SupplierRef | null;
+  pullDaysBefore?: number | null;
   alertDaysBefore: number;
   defaultHandlingRuleId: string | null;
   defaultHandlingRule: { id: string; name: string; color: string } | null;
@@ -191,9 +196,48 @@ export default function ProductsPage() {
     return m;
   }, [mapBlocks]);
 
-  const visibleFields = useMemo(
-    () => fields.filter((f) => f.showInTable),
+  const extraFields = useMemo(
+    () => fields.filter((f) => !f.isSystem),
     [fields]
+  );
+
+  const visibleFields = useMemo(
+    () => extraFields.filter((f) => f.showInTable),
+    [extraFields]
+  );
+
+  const pullRules = useMemo(
+    () =>
+      Array.isArray(settings.extra?.pullRules)
+        ? (settings.extra.pullRules as PullRuleItem[])
+        : null,
+    [settings.extra]
+  );
+
+  const defaultPullDays = useMemo(
+    () =>
+      typeof settings.extra?.defaultPullDays === "number"
+        ? settings.extra.defaultPullDays
+        : 1,
+    [settings.extra]
+  );
+
+  const getProductPullAlert = useCallback(
+    (p: ProductRow, batch: BatchRef) => {
+      const alertDays =
+        p.supplier?.alertDaysBefore ?? p.alertDaysBefore ?? settings.defaultAlertDays;
+      const pullResolved = resolvePullDaysBefore({
+        mfgDate: batch.mfgDate,
+        expDate: batch.expDate,
+        productPullDays: p.pullDaysBefore,
+        supplierPullDays: p.supplier?.pullDaysBefore,
+        pullRules,
+        defaultPullDays,
+      });
+      const alertInfo = calcAlertDateInfo(batch.expDate, alertDays, pullResolved.days);
+      return { alertDays, pullResolved, alertInfo };
+    },
+    [settings.defaultAlertDays, pullRules, defaultPullDays]
   );
 
   // Pre-filter by non-urgency filters to compute accurate urgency pill counts
@@ -247,10 +291,9 @@ export default function ProductsPage() {
       const nearest = p.batches[0];
       if (!nearest) continue;
       const daysLeft = daysUntilExpiry(nearest.expDate);
-      const alertDays =
-        p.supplier?.alertDaysBefore ?? p.alertDaysBefore ?? settings.defaultAlertDays;
+      const { alertInfo } = getProductPullAlert(p, nearest);
       if (daysLeft < 0) expired += 1;
-      if (daysLeft <= alertDays) dueToday += 1;
+      if (alertInfo.mustPullNow) dueToday += 1;
       if (daysLeft <= 3) lte3 += 1;
       if (daysLeft <= 7) lte7 += 1;
     }
@@ -261,7 +304,7 @@ export default function ProductsPage() {
       LTE_3: lte3,
       LTE_7: lte7,
     };
-  }, [baseFilteredItems, settings.defaultAlertDays]);
+  }, [baseFilteredItems, getProductPullAlert]);
 
   const filteredItems = useMemo(() => {
     if (urgencyFilter === "ALL") return baseFilteredItems;
@@ -269,13 +312,12 @@ export default function ProductsPage() {
       const nearest = p.batches[0];
       if (!nearest) return false;
       const daysLeft = daysUntilExpiry(nearest.expDate);
-      const alertDays =
-        p.supplier?.alertDaysBefore ?? p.alertDaysBefore ?? settings.defaultAlertDays;
+      const { alertInfo } = getProductPullAlert(p, nearest);
       switch (urgencyFilter) {
         case "EXPIRED":
           return daysLeft < 0;
         case "DUE_TODAY":
-          return daysLeft <= alertDays;
+          return alertInfo.mustPullNow;
         case "LTE_3":
           return daysLeft <= 3;
         case "LTE_7":
@@ -284,7 +326,7 @@ export default function ProductsPage() {
           return true;
       }
     });
-  }, [baseFilteredItems, urgencyFilter, settings.defaultAlertDays]);
+  }, [baseFilteredItems, urgencyFilter, getProductPullAlert]);
 
   const filteredIdSet = useMemo(
     () => new Set(filteredItems.map((i) => i.id)),
@@ -347,7 +389,7 @@ export default function ProductsPage() {
   const handleEdit = (p: ProductRow) => {
     setEditingId(p.id);
     const customStrings: Record<string, string> = {};
-    for (const f of fields) customStrings[f.key] = String(p.customData?.[f.key] ?? "");
+    for (const f of extraFields) customStrings[f.key] = String(p.customData?.[f.key] ?? "");
     setForm({
       barcode: p.barcode,
       name: p.name ?? "",
@@ -474,9 +516,13 @@ export default function ProductsPage() {
     const rows = sourceItems.map((p) => {
       const nearest = p.batches[0];
       const totalQty = p.batches.reduce((s, b) => s + b.quantity, 0);
+      const pullAlert = nearest ? getProductPullAlert(p, nearest) : null;
       const alertDays =
-        p.supplier?.alertDaysBefore ?? p.alertDaysBefore ?? settings.defaultAlertDays;
-      const alertInfo = nearest ? calcAlertDateInfo(nearest.expDate, alertDays) : null;
+        pullAlert?.alertDays ??
+        p.supplier?.alertDaysBefore ??
+        p.alertDaysBefore ??
+        settings.defaultAlertDays;
+      const alertInfo = pullAlert?.alertInfo ?? null;
       const zoneLabels = getProductZoneIds(p)
         .map((id) => blockMap.get(id)?.label || id)
         .join(", ");
@@ -489,14 +535,16 @@ export default function ProductsPage() {
         "Nhà cung cấp": p.supplier?.name ?? p.supplierName ?? "",
         "Hỗ trợ NCC": p.supplier ? (p.supplier.supportsReturn ? "Có hỗ trợ" : "Không hỗ trợ") : "",
         "HSD gần nhất": nearest ? formatDate(nearest.expDate) : "",
-        "Ngày cần báo date": alertInfo ? alertInfo.alertDateFormatted : "",
+        "Ngày thu khỏi quầy": alertInfo ? alertInfo.pullDateFormatted : "",
+        "Thu trước HSD (ngày)": alertInfo ? alertInfo.pullDaysBefore : "",
+        "Ngày bắt đầu xử lý": alertInfo ? alertInfo.alertDateFormatted : "",
         "Tổng SL": totalQty,
-        "Báo date trước (ngày)": alertDays,
+        "Xử lý trước ngày thu (ngày)": alertDays,
         "Phương án xử lý":
           nearest?.handlingRule?.name ?? p.defaultHandlingRule?.name ?? "",
         "Thời gian sửa": formatDateTime(p.updatedAt),
       };
-      for (const f of fields) base[f.label] = p.customData?.[f.key] ?? "";
+      for (const f of extraFields) base[f.label] = p.customData?.[f.key] ?? "";
       return base;
     });
     const ws = XLSX.utils.json_to_sheet(rows);
@@ -813,7 +861,7 @@ export default function ProductsPage() {
                 </option>
               ))}
             </select>
-            {fields.map((f) => (
+            {extraFields.map((f) => (
               <input
                 key={f.id}
                 type={f.fieldType === "NUMBER" ? "number" : f.fieldType === "DATE" ? "date" : "text"}
@@ -845,6 +893,9 @@ export default function ProductsPage() {
       )}
 
       {/* Data Table */}
+      {loading ? (
+        <FujiPageLoader message="Đang tải danh sách Theo dõi HSD..." />
+      ) : (
       <div className="fuji-card overflow-hidden">
         <div className="overflow-x-auto">
           <table className="w-full text-sm text-left">
@@ -865,7 +916,8 @@ export default function ProductsPage() {
                 </th>
                 <th className="px-4 py-3.5">Vị trí Sơ đồ 2D</th>
                 <th className="px-4 py-3.5">HSD gần nhất</th>
-                <th className="px-4 py-3.5">Ngày báo date</th>
+                <th className="px-4 py-3.5">Ngày thu khỏi quầy</th>
+                <th className="px-4 py-3.5">Ngày xử lý / báo date</th>
                 <th className="px-4 py-3.5">Tồn</th>
                 <th className="px-4 py-3.5">Nhà cung cấp</th>
                 <th className="px-4 py-3.5">Phương án</th>
@@ -878,18 +930,9 @@ export default function ProductsPage() {
               </tr>
             </thead>
             <tbody className="divide-y divide-[#EFE2D0]">
-              {loading ? (
+              {filteredItems.length === 0 ? (
                 <tr>
-                  <td colSpan={10 + visibleFields.length} className="px-4 py-12 text-center text-[#6B5344]">
-                    <div className="inline-flex items-center gap-2">
-                      <Loader2 className="w-5 h-5 animate-spin text-[#F58220]" />
-                      <span>Đang tải danh sách lô đang bán...</span>
-                    </div>
-                  </td>
-                </tr>
-              ) : filteredItems.length === 0 ? (
-                <tr>
-                  <td colSpan={10 + visibleFields.length} className="px-4 py-12 text-center text-[#6B5344]">
+                  <td colSpan={11 + visibleFields.length} className="px-4 py-12 text-center text-[#6B5344]">
                     Không có sản phẩm đang có lô ACTIVE phù hợp bộ lọc.
                   </td>
                 </tr>
@@ -897,13 +940,17 @@ export default function ProductsPage() {
                 filteredItems.map((p) => {
                   const nearest = p.batches[0];
                   const totalQty = p.batches.reduce((s, b) => s + b.quantity, 0);
-                  const alertDays =
-                    p.supplier?.alertDaysBefore ?? p.alertDaysBefore ?? settings.defaultAlertDays;
+                  const pullAlert = nearest ? getProductPullAlert(p, nearest) : null;
                   const daysLeft = nearest ? daysUntilExpiry(nearest.expDate) : 0;
-                  const badge = nearest ? getExpiryBadge(daysLeft, alertDays) : null;
-                  const alertInfo = nearest
-                    ? calcAlertDateInfo(nearest.expDate, alertDays)
-                    : null;
+                  const badge =
+                    nearest && pullAlert
+                      ? getExpiryBadge(
+                          daysLeft,
+                          pullAlert.alertDays,
+                          pullAlert.pullResolved.days
+                        )
+                      : null;
+                  const alertInfo = pullAlert?.alertInfo ?? null;
                   const zoneIds = getProductZoneIds(p);
                   const isSelected = activeSelectedIds.includes(p.id);
                   const rule = nearest?.handlingRule ?? p.defaultHandlingRule;
@@ -1047,15 +1094,42 @@ export default function ProductsPage() {
                         )}
                       </td>
 
-                      {/* Alert Date */}
+                      {/* Pull Date (Ngày thu khỏi quầy) */}
+                      <td className="px-4 py-3">
+                        {alertInfo ? (
+                          <div className="space-y-0.5">
+                            <span
+                              className={cn(
+                                "inline-block px-2.5 py-1 rounded-full text-xs font-extrabold whitespace-nowrap",
+                                alertInfo.mustPullNow
+                                  ? "bg-red-600 text-white shadow-xs"
+                                  : alertInfo.daysToPull <= (pullAlert?.alertDays ?? 7)
+                                    ? "bg-orange-100 text-orange-800 border border-orange-300"
+                                    : "bg-amber-50 text-amber-900 border border-amber-200"
+                              )}
+                            >
+                              {alertInfo.pullDateFormatted}
+                            </span>
+                            <div className="text-[11px] font-semibold text-[#6B5344]">
+                              Trước HSD {alertInfo.pullDaysBefore}d • {alertInfo.pullStatusText}
+                            </div>
+                          </div>
+                        ) : (
+                          "—"
+                        )}
+                      </td>
+
+                      {/* Alert Date (Ngày bắt đầu xử lý / báo date từ ngày thu đổ về) */}
                       <td className="px-4 py-3">
                         {alertInfo ? (
                           <span
                             className={cn(
                               "inline-block px-2.5 py-1 rounded-full text-xs font-bold",
-                              alertInfo.urgent
+                              alertInfo.mustPullNow
                                 ? "bg-red-100 text-red-700 border border-red-200"
-                                : "bg-[#FAF3E8] text-[#2A1A10] border border-[#E6D5C3]"
+                                : alertInfo.urgent
+                                  ? "bg-orange-100 text-orange-800 border border-orange-200"
+                                  : "bg-[#FAF3E8] text-[#2A1A10] border border-[#E6D5C3]"
                             )}
                           >
                             {alertInfo.alertDateFormatted} ({alertInfo.statusText})
@@ -1175,6 +1249,7 @@ export default function ProductsPage() {
           </table>
         </div>
       </div>
+      )}
 
       {/* Floating Bulk Action Bar */}
       {activeSelectedIds.length > 0 && (

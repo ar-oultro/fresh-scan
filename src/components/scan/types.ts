@@ -6,6 +6,7 @@ export interface SupplierDto {
   name: string;
   phone: string | null;
   supportsReturn: boolean;
+  pullDaysBefore?: number | null;
   alertDaysBefore: number;
   note: string | null;
 }
@@ -42,6 +43,7 @@ export interface ProductScanDto {
   supplierId: string | null;
   supplierName: string | null;
   supplier: SupplierDto | null;
+  pullDaysBefore?: number | null;
   alertDaysBefore: number;
   defaultHandlingRuleId: string | null;
   defaultHandlingRule: HandlingRuleDto | null;
